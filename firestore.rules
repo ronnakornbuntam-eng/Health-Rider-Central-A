@@ -97,7 +97,7 @@ service cloud.firestore {
         fd.hospitalAddress is string && fd.hospitalAddress.size() >= 1 && fd.hospitalAddress.size() <= 300 &&
         fd.hospitalTaxId is string && fd.hospitalTaxId.size() <= 30 &&
         fd.quotationNumber is string && fd.quotationNumber.size() >= 1 && fd.quotationNumber.size() <= 40 &&
-        fd.issueDate is string && fd.issueDate.size() >= 1 && fd.issueDate.size() <= 60 &&
+        fd.issueDate is string && fd.issueDate.size() <= 60 &&
         fd.agencyName is string && fd.agencyName.size() >= 1 && fd.agencyName.size() <= 160 &&
         fd.serviceName is string && fd.serviceName.size() >= 1 && fd.serviceName.size() <= 160 &&
         fd.unitName is string && fd.unitName.size() >= 1 && fd.unitName.size() <= 30 &&

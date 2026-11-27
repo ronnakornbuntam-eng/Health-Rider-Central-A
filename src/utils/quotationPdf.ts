@@ -114,7 +114,7 @@ export const EMPTY_QUOTATION_DATA: QuotationFormData = {
   hospitalAddress: '',
   hospitalTaxId: '',
   quotationNumber: '',
-  issueDate: getTodayThaiFormattedDate(),
+  issueDate: '',
   agencyName: '',
   serviceName: 'ค่าขนส่งจัดส่งยาและเวชภัณฑ์ (Health Rider)',
   unitName: 'ธุรกรรม',
@@ -167,17 +167,8 @@ export function computeQuotationPricing(
       : 0;
   }
 
-  let vatNum = 0;
-  if (data.vatMode === 'vat7') {
-    vatNum = Math.round(subtotalNum * 0.07 * 100) / 100;
-  } else if (data.vatMode === 'custom') {
-    const customVatRaw = parseSafeNumber(data.customVatAmount);
-    vatNum = Number.isFinite(customVatRaw) && customVatRaw >= 0
-      ? Math.round(customVatRaw * 100) / 100
-      : 0;
-  }
-
-  const grandTotalNum = Math.round((subtotalNum + vatNum) * 100) / 100;
+  const vatNum = 0;
+  const grandTotalNum = subtotalNum;
 
   const budgetRaw = parseSafeNumber(data.budgetLimit);
   const budgetLimitNum =
@@ -317,9 +308,7 @@ export function validateQuotationData(data: QuotationFormData): {
     errors.quotationNumber = 'เลขที่เอกสารยาวเกิน 30 ตัวอักษร';
   }
 
-  if (!data.issueDate.trim()) {
-    errors.issueDate = 'กรุณากรอกวันที่ออกเอกสาร';
-  } else if (data.issueDate.trim().length > 40) {
+  if (data.issueDate.trim().length > 40) {
     errors.issueDate = 'วันที่ออกเอกสารยาวเกิน 40 ตัวอักษร';
   }
 
@@ -363,13 +352,6 @@ export function validateQuotationData(data: QuotationFormData): {
     const budget = parseSafeNumber(data.budgetLimit);
     if (!Number.isFinite(budget) || budget < 0) {
       errors.budgetLimit = 'วงเงินต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป';
-    }
-  }
-
-  if (data.vatMode === 'custom') {
-    const vat = parseSafeNumber(data.customVatAmount);
-    if (!Number.isFinite(vat) || vat < 0) {
-      errors.customVatAmount = 'ภาษีมูลค่าเพิ่มต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป';
     }
   }
 
@@ -841,20 +823,8 @@ export async function generateQuotationPdfBytes(
     color: TEXT_DARK,
   });
 
-  // VAT Cell (ภาษีมูลค่าเพิ่ม, y: 1040.3..1076.91, white)
+  // VAT Cell (ภาษีมูลค่าเพิ่ม, y: 1040.3..1076.91, white — ยกเว้นภาษีมูลค่าเพิ่มตามต้นฉบับ)
   page.drawRectangle({ x: 1279, y: 1042, width: 135, height: 32, color: WHITE });
-  if (data.vatMode !== 'exempt' || pricing.vatNum > 0) {
-    const vatStr = formatThaiCurrency(pricing.vatNum);
-    const vatSize = fitTextFontSize(vatStr, regularFont, 124, 18.15, 11.5);
-    const vatW = regularFont.widthOfTextAtSize(vatStr, vatSize);
-    page.drawText(vatStr, {
-      x: 1416.44 - 9.24 - vatW,
-      y: 1052.14,
-      size: vatSize,
-      font: regularFont,
-      color: TEXT_DARK,
-    });
-  }
 
   // Grand Total Cell (จำนวนเงินทั้งสิ้น, y: 1003.68..1040.3, shaded gray)
   page.drawRectangle({ x: 1279, y: 1005.5, width: 135, height: 32, color: TEMPLATE_SHADE });

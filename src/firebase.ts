@@ -281,11 +281,8 @@ function sanitizeQuotationFormData(
     manualSubtotalEnabled: Boolean(formData.manualSubtotalEnabled),
     manualSubtotal: String(formData.manualSubtotal || '').trim().slice(0, 30),
     budgetLimit: String(formData.budgetLimit || '').trim().slice(0, 30),
-    vatMode:
-      formData.vatMode === 'vat7' || formData.vatMode === 'custom'
-        ? formData.vatMode
-        : 'exempt',
-    customVatAmount: String(formData.customVatAmount || '0').trim().slice(0, 30),
+    vatMode: 'exempt',
+    customVatAmount: '0.00',
     amName: String(formData.amName || '').trim().slice(0, 120),
     amPhone: String(formData.amPhone || '').trim().slice(0, 40),
     amEmail: String(formData.amEmail || '').trim().slice(0, 160),

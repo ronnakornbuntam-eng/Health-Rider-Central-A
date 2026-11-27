@@ -33,7 +33,6 @@ import {
   EMPTY_QUOTATION_DATA,
   DEFAULT_CENTRAL_PREPARER,
   DEFAULT_CENTRAL_APPROVER,
-  VatConditionMode,
   computeQuotationPricing,
   validateQuotationData,
   formatThaiCurrency,
@@ -200,7 +199,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
     const target = records.find((r) => r.id === initialSelectedQuotationId);
     if (target) {
       setActiveRecordId(target.id);
-      setFormData({ ...target.formData });
+      setFormData({ ...target.formData, vatMode: 'exempt', customVatAmount: '0.00' });
       setCentralPreparerName(target.centralPreparerName || DEFAULT_CENTRAL_PREPARER);
       setCentralApproverName(target.centralApproverName || DEFAULT_CENTRAL_APPROVER);
       setCentralReviewNote(target.reviewNote || '');
@@ -321,7 +320,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
 
   const handleSelectRecord = (rec: QuotationFirestoreRecord) => {
     setActiveRecordId(rec.id);
-    setFormData({ ...rec.formData });
+    setFormData({ ...rec.formData, vatMode: 'exempt', customVatAmount: '0.00' });
     setCentralPreparerName(rec.centralPreparerName || DEFAULT_CENTRAL_PREPARER);
     setCentralApproverName(rec.centralApproverName || DEFAULT_CENTRAL_APPROVER);
     setCentralReviewNote(rec.reviewNote || '');
@@ -1049,7 +1048,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-xs font-semibold text-slate-700">
-                    วันที่ออกเอกสาร <span className="text-rose-600">*</span>
+                    วันที่ออกเอกสาร (ไม่บังคับ)
                   </label>
                   <button
                     type="button"
@@ -1066,7 +1065,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
                   disabled={isFormLockedForUser}
                   value={formData.issueDate}
                   onChange={(e) => updateField('issueDate', e.target.value)}
-                  placeholder="เช่น 27 พฤศจิกายน 2569"
+                  placeholder="เว้นว่างได้ หรือเช่น 27 พฤศจิกายน 2569"
                   className={`w-full px-3 py-2 text-xs rounded-lg border focus:outline-teal-600 disabled:opacity-70 ${
                     showError('issueDate')
                       ? 'border-rose-400 bg-rose-50/40'
@@ -1363,44 +1362,12 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
               )}
             </div>
 
-            {/* VAT Condition */}
-            <div className="space-y-2">
-              <label className="block text-xs font-semibold text-slate-700">
-                ภาษีมูลค่าเพิ่ม (ตามเงื่อนไขเอกสาร)
-              </label>
-              <select
-                disabled={isFormLockedForUser}
-                value={formData.vatMode}
-                onChange={(e) => updateField('vatMode', e.target.value as VatConditionMode)}
-                className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white focus:outline-teal-600 text-slate-800 disabled:opacity-70"
-              >
-                <option value="exempt">ยกเว้นภาษีมูลค่าเพิ่ม (มาตรา 81(1)(ณ) — ตามต้นฉบับ)</option>
-                <option value="vat7">คิดภาษีมูลค่าเพิ่ม 7%</option>
-                <option value="custom">กำหนดยอดภาษีมูลค่าเพิ่มเอง</option>
-              </select>
-
-              {formData.vatMode === 'custom' && (
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  disabled={isFormLockedForUser}
-                  value={formData.customVatAmount}
-                  onChange={(e) => updateField('customVatAmount', e.target.value)}
-                  placeholder="ระบุจำนวนเงิน VAT (บาท)"
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white font-mono tabular-nums focus:outline-teal-600 disabled:opacity-70"
-                />
-              )}
-            </div>
-
             {/* Grand Total Readout */}
             <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-semibold text-slate-700">ภาษีมูลค่าเพิ่ม</span>
-                <span className="font-mono tabular-nums text-slate-800">
-                  {formData.vatMode === 'exempt' && pricing.vatNum === 0
-                    ? 'ยกเว้น (0.00)'
-                    : `${formatThaiCurrency(pricing.vatNum)} บาท`}
+                <span className="text-slate-600 font-medium">
+                  ยกเว้นภาษีมูลค่าเพิ่ม (0.00)
                 </span>
               </div>
               <div className="flex items-center justify-between text-sm pt-1 border-t border-slate-200">
