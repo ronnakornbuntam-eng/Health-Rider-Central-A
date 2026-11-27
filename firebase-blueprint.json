@@ -1,0 +1,192 @@
+{
+  "entities": {
+    "UserAccessProfile": {
+      "title": "User Access Profile",
+      "description": "Authenticated Gmail user profile and chosen regional access scope for Health Rider Center.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Gmail address ending with @gmail.com.",
+          "maxLength": 160,
+          "pattern": "^[^@]+@gmail\\.com$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name from Google Account.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional profile avatar URL from Google Account.",
+          "maxLength": 500
+        },
+        "regionScope": {
+          "type": "string",
+          "description": "Selected regional workspace scope for the user.",
+          "enum": [
+            "all",
+            "ภาคกลาง",
+            "ภาคเหนือ",
+            "ภาคตะวันออกเฉียงเหนือ",
+            "ภาคตะวันออก",
+            "ภาคตะวันตก",
+            "ภาคใต้"
+          ],
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "regionScope",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "QuotationRequest": {
+      "title": "Quotation Approval Request",
+      "description": "Quotation request submitted by regional AM requiring Central Admin approval before PDF download is unlocked.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "quotationNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "sequenceNumber": {
+          "type": "integer"
+        },
+        "region": {
+          "type": "string",
+          "enum": [
+            "ภาคกลาง",
+            "ภาคเหนือ",
+            "ภาคตะวันออกเฉียงเหนือ",
+            "ภาคตะวันออก",
+            "ภาคตะวันตก",
+            "ภาคใต้"
+          ],
+          "maxLength": 40
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending_approval",
+            "approved",
+            "revision_requested"
+          ],
+          "maxLength": 32
+        },
+        "formData": {
+          "type": "object"
+        },
+        "centralPreparerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "centralApproverName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "reviewNote": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "approvedByEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "approvedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "approvedAtLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "quotationNumber",
+        "sequenceNumber",
+        "region",
+        "createdByUid",
+        "createdByEmail",
+        "createdByName",
+        "status",
+        "formData",
+        "centralPreparerName",
+        "centralApproverName",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserAccessProfile"
+      },
+      "description": "Stores verified Gmail user profiles and their selected regional access scope, strictly isolated per owner or central admin."
+    },
+    "/quotations/{quotationId}": {
+      "schema": {
+        "$ref": "#/entities/QuotationRequest"
+      },
+      "description": "Stores quotation requests submitted by regional AMs and central approval records controlling PDF download unlock."
+    }
+  }
+}

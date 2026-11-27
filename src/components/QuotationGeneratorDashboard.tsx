@@ -1,0 +1,1777 @@
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import {
+  FileText,
+  Download,
+  RotateCcw,
+  Eraser,
+  Eye,
+  ZoomIn,
+  ZoomOut,
+  Building2,
+  Calendar,
+  Calculator,
+  UserCheck,
+  AlertCircle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  X,
+  Maximize2,
+  Loader2,
+  Send,
+  Lock,
+  ShieldCheck,
+  Plus,
+  Clock,
+  Undo2,
+  Stamp,
+} from 'lucide-react';
+import { HospitalContract, RoleConfig } from '../data/contractsData';
+import {
+  QuotationFormData,
+  DEFAULT_QUOTATION_DATA,
+  EMPTY_QUOTATION_DATA,
+  DEFAULT_CENTRAL_PREPARER,
+  DEFAULT_CENTRAL_APPROVER,
+  VatConditionMode,
+  computeQuotationPricing,
+  validateQuotationData,
+  formatThaiCurrency,
+  getTodayThaiFormattedDate,
+  getNextQuotationSequence,
+  generateQuotationPdfBytes,
+  renderPdfBytesToCanvas,
+} from '../utils/quotationPdf';
+import {
+  auth,
+  ThaiRegionName,
+  QuotationFirestoreRecord,
+  subscribeQuotations,
+  submitQuotationToCentral,
+  approveQuotationByCentral,
+  requestQuotationRevisionByCentral,
+} from '../firebase';
+
+interface QuotationGeneratorDashboardProps {
+  hospitals: HospitalContract[];
+  currentRole: RoleConfig;
+  preselectedHospital?: HospitalContract | null;
+  onClearPreselectedHospital?: () => void;
+  quotations?: QuotationFirestoreRecord[];
+  quotationsLoading?: boolean;
+  quotationsError?: string | null;
+  initialSelectedQuotationId?: string | null;
+  onClearInitialSelectedQuotationId?: () => void;
+  onNotify?: (message: string) => void;
+}
+
+const ZOOM_LEVELS = [0.6, 0.75, 0.9, 1.0, 1.15, 1.3];
+
+const VALID_THAI_REGIONS: ThaiRegionName[] = [
+  'ภาคกลาง',
+  'ภาคเหนือ',
+  'ภาคตะวันออกเฉียงเหนือ',
+  'ภาคตะวันออก',
+  'ภาคตะวันตก',
+  'ภาคใต้',
+];
+
+function formatApprovalTimestamp(): string {
+  const now = new Date();
+  const thaiMonths = [
+    'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
+    'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.',
+  ];
+  return `${now.getDate()} ${thaiMonths[now.getMonth()]} ${now.getFullYear() + 543} ${String(
+    now.getHours()
+  ).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')} น.`;
+}
+
+function getStatusMeta(status: QuotationFirestoreRecord['status']) {
+  if (status === 'approved') {
+    return {
+      label: 'ส่วนกลางอนุมัติแล้ว (พร้อม Download)',
+      shortLabel: 'อนุมัติแล้ว',
+      textClass: 'text-emerald-700',
+      borderClass: 'border-emerald-200 bg-emerald-50/70',
+    };
+  }
+  if (status === 'revision_requested') {
+    return {
+      label: 'ส่งกลับให้ AM แก้ไข',
+      shortLabel: 'ส่งกลับแก้ไข',
+      textClass: 'text-rose-700',
+      borderClass: 'border-rose-200 bg-rose-50/70',
+    };
+  }
+  return {
+    label: 'รอส่วนกลางอนุมัติ (Approve)',
+    shortLabel: 'รออนุมัติ',
+    textClass: 'text-amber-700',
+    borderClass: 'border-amber-200 bg-amber-50/70',
+  };
+}
+
+export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardProps> = ({
+  hospitals,
+  currentRole,
+  preselectedHospital,
+  onClearPreselectedHospital,
+  quotations: externalQuotations,
+  quotationsLoading: externalLoading,
+  quotationsError: externalError,
+  initialSelectedQuotationId,
+  onClearInitialSelectedQuotationId,
+  onNotify,
+}) => {
+  const initialAuto = useMemo(() => getNextQuotationSequence([]), []);
+
+  const [internalRecords, setInternalRecords] = useState<QuotationFirestoreRecord[]>([]);
+  const [internalLoading, setInternalLoading] = useState<boolean>(externalQuotations === undefined);
+  const [internalError, setInternalError] = useState<string | null>(null);
+  const [activeRecordId, setActiveRecordId] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'pending_approval' | 'approved' | 'revision_requested'>('all');
+
+  const [formData, setFormData] = useState<QuotationFormData>(() => ({
+    ...DEFAULT_QUOTATION_DATA,
+    quotationNumber: initialAuto.quotationNumber,
+    issueDate: getTodayThaiFormattedDate(),
+  }));
+  const [centralPreparerName, setCentralPreparerName] = useState<string>(DEFAULT_CENTRAL_PREPARER);
+  const [centralApproverName, setCentralApproverName] = useState<string>(DEFAULT_CENTRAL_APPROVER);
+  const [centralReviewNote, setCentralReviewNote] = useState<string>('');
+
+  const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState<boolean>(false);
+  const [showAdvancedDetails, setShowAdvancedDetails] = useState<boolean>(false);
+  const [selectedPresetHospitalId, setSelectedPresetHospitalId] = useState<string>('');
+  const [hospitalQuickSearch, setHospitalQuickSearch] = useState<string>('');
+
+  // Action loading states
+  const [isSubmittingToCentral, setIsSubmittingToCentral] = useState<boolean>(false);
+  const [isApproving, setIsApproving] = useState<boolean>(false);
+  const [isReturningRevision, setIsReturningRevision] = useState<boolean>(false);
+
+  // PDF Preview state
+  const [zoom, setZoom] = useState<number>(0.85);
+  const [isRenderingPreview, setIsRenderingPreview] = useState<boolean>(true);
+  const [isDownloading, setIsDownloading] = useState<boolean>(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [isModalPreviewOpen, setIsModalPreviewOpen] = useState<boolean>(false);
+  const [latestPdfBytes, setLatestPdfBytes] = useState<Uint8Array | null>(null);
+
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const modalCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const previewContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const records = externalQuotations ?? internalRecords;
+  const recordsLoading = externalQuotations !== undefined ? Boolean(externalLoading) : internalLoading;
+  const recordsError = externalQuotations !== undefined ? (externalError ?? null) : internalError;
+
+  // Subscribe to Firestore Quotation Approval Queue only if parent did not supply shared quotations
+  useEffect(() => {
+    if (externalQuotations !== undefined) return;
+    const uid = auth.currentUser?.uid;
+    if (!uid) {
+      setInternalLoading(false);
+      return;
+    }
+
+    setInternalLoading(true);
+    setInternalError(null);
+    const unsub = subscribeQuotations(
+      uid,
+      currentRole.isCentralAdmin,
+      (items) => {
+        setInternalRecords(items);
+        setInternalLoading(false);
+      },
+      (errMsg) => {
+        setInternalError(errMsg);
+        setInternalLoading(false);
+      }
+    );
+
+    return () => unsub();
+  }, [currentRole.isCentralAdmin, externalQuotations]);
+
+  // Open specific quotation when navigated from Central Requests Hub
+  useEffect(() => {
+    if (!initialSelectedQuotationId) return;
+    const target = records.find((r) => r.id === initialSelectedQuotationId);
+    if (target) {
+      setActiveRecordId(target.id);
+      setFormData({ ...target.formData });
+      setCentralPreparerName(target.centralPreparerName || DEFAULT_CENTRAL_PREPARER);
+      setCentralApproverName(target.centralApproverName || DEFAULT_CENTRAL_APPROVER);
+      setCentralReviewNote(target.reviewNote || '');
+      setHasAttemptedSubmit(false);
+      onClearInitialSelectedQuotationId?.();
+    }
+  }, [initialSelectedQuotationId, records, onClearInitialSelectedQuotationId]);
+
+  const nextAutoSeq = useMemo(
+    () => getNextQuotationSequence(records.map((r) => r.sequenceNumber)),
+    [records]
+  );
+
+  const activeRecord = useMemo(
+    () => records.find((r) => r.id === activeRecordId) || null,
+    [records, activeRecordId]
+  );
+
+  // Strict approval flag: Download PDF is strictly locked unless Central Admin approved in Firestore
+  const isApproved = activeRecord?.status === 'approved';
+  const isFormLockedForUser = Boolean(
+    activeRecord?.status === 'approved' && !currentRole.isCentralAdmin
+  );
+
+  // Keep auto quotation number synchronized when authoring a new draft
+  useEffect(() => {
+    if (activeRecordId === null) {
+      setFormData((prev) =>
+        prev.quotationNumber === nextAutoSeq.quotationNumber
+          ? prev
+          : { ...prev, quotationNumber: nextAutoSeq.quotationNumber }
+      );
+    }
+  }, [activeRecordId, nextAutoSeq.quotationNumber]);
+
+  const visibleHospitals = useMemo(() => {
+    const allowed = hospitals.filter(
+      (h) => currentRole.isCentralAdmin || currentRole.allowedRegions.includes(h.region)
+    );
+    const q = hospitalQuickSearch.trim().toLowerCase();
+    if (!q) return allowed.slice(0, 60);
+    return allowed
+      .filter(
+        (h) =>
+          h.name.toLowerCase().includes(q) ||
+          h.hcode.includes(q) ||
+          h.province.toLowerCase().includes(q)
+      )
+      .slice(0, 60);
+  }, [hospitals, currentRole, hospitalQuickSearch]);
+
+  const filteredQueueRecords = useMemo(() => {
+    return records.filter((rec) => {
+      if (!currentRole.isCentralAdmin && !currentRole.allowedRegions.includes(rec.region)) {
+        // Users can still see their own submissions (already filtered by Firestore), or region match
+        if (rec.createdByUid !== auth.currentUser?.uid) return false;
+      }
+      if (statusFilter !== 'all' && rec.status !== statusFilter) return false;
+      return true;
+    });
+  }, [records, currentRole, statusFilter]);
+
+  const queueCounts = useMemo(() => {
+    let pending = 0;
+    let revision = 0;
+    let approved = 0;
+    for (const r of records) {
+      if (r.status === 'pending_approval') pending++;
+      else if (r.status === 'revision_requested') revision++;
+      else if (r.status === 'approved') approved++;
+    }
+    return { pending, revision, approved, total: records.length };
+  }, [records]);
+
+  const applyHospitalToForm = (hosp: HospitalContract) => {
+    if (isFormLockedForUser) {
+      onNotify?.('ใบเสนอราคานี้อนุมัติแล้ว กรุณากด "+ สร้างใบเสนอราคาใหม่" เพื่อดึงข้อมูลโรงพยาบาลใหม่');
+      return;
+    }
+    const fullAddr = (hosp.address.fullAddress || '').trim();
+    const addrParts = fullAddr
+      ? [fullAddr]
+      : [
+          hosp.address.subdistrict ? `ตำบล${hosp.address.subdistrict.replace(/^ต\./, '')}` : '',
+          hosp.address.district ? `อำเภอ${hosp.address.district.replace(/^อ\./, '')}` : '',
+          hosp.province ? `จังหวัด${hosp.province.replace(/^จ\./, '')}` : '',
+          hosp.address.postalCode || '',
+        ].filter(Boolean);
+
+    setFormData((prev) => ({
+      ...prev,
+      hospitalName: hosp.name,
+      hospitalAddress: addrParts.join(' '),
+      agencyName: `ผู้อำนวยการ ${hosp.name}`,
+      budgetLimit:
+        hosp.contractBillingType === 'annual_budget' && hosp.totalBudget > 0
+          ? String(hosp.totalBudget)
+          : '',
+      amName: hosp.amName || prev.amName,
+      amPhone: hosp.amPhone || prev.amPhone,
+      amEmail: hosp.amEmail || prev.amEmail,
+    }));
+    setSelectedPresetHospitalId(hosp.id);
+    onNotify?.(`ดึงข้อมูล ${hosp.name} เข้าสู่แบบฟอร์มแล้ว`);
+  };
+
+  useEffect(() => {
+    if (preselectedHospital) {
+      setActiveRecordId(null);
+      setCentralPreparerName(DEFAULT_CENTRAL_PREPARER);
+      setCentralApproverName(DEFAULT_CENTRAL_APPROVER);
+      setCentralReviewNote('');
+      applyHospitalToForm(preselectedHospital);
+      onClearPreselectedHospital?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preselectedHospital]);
+
+  const handleSelectRecord = (rec: QuotationFirestoreRecord) => {
+    setActiveRecordId(rec.id);
+    setFormData({ ...rec.formData });
+    setCentralPreparerName(rec.centralPreparerName || DEFAULT_CENTRAL_PREPARER);
+    setCentralApproverName(rec.centralApproverName || DEFAULT_CENTRAL_APPROVER);
+    setCentralReviewNote(rec.reviewNote || '');
+    setHasAttemptedSubmit(false);
+    setSelectedPresetHospitalId('');
+  };
+
+  const handleStartNewQuotation = () => {
+    setActiveRecordId(null);
+    setFormData({
+      ...DEFAULT_QUOTATION_DATA,
+      quotationNumber: nextAutoSeq.quotationNumber,
+      issueDate: getTodayThaiFormattedDate(),
+    });
+    setCentralPreparerName(DEFAULT_CENTRAL_PREPARER);
+    setCentralApproverName(DEFAULT_CENTRAL_APPROVER);
+    setCentralReviewNote('');
+    setSelectedPresetHospitalId('');
+    setHasAttemptedSubmit(false);
+    onNotify?.(`สร้างร่างใบเสนอราคาใหม่เลขที่ ${nextAutoSeq.quotationNumber} อัตโนมัติแล้ว`);
+  };
+
+  const pricing = useMemo(() => computeQuotationPricing(formData), [formData]);
+  const validation = useMemo(() => validateQuotationData(formData), [formData]);
+
+  // Real-time debounced PDF generation & canvas rendering from original PDF template
+  useEffect(() => {
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        setPreviewError(null);
+        setIsRenderingPreview(true);
+        const bytes = await generateQuotationPdfBytes(formData, {
+          isApproved,
+          centralPreparerName,
+          centralApproverName,
+        });
+        if (cancelled) return;
+        setLatestPdfBytes(bytes);
+
+        if (previewCanvasRef.current) {
+          const containerWidth = previewContainerRef.current?.clientWidth || 680;
+          const baseWidth = Math.max(420, Math.min(containerWidth - 40, 740));
+          await renderPdfBytesToCanvas(bytes, previewCanvasRef.current, baseWidth * zoom);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setPreviewError(
+            err instanceof Error ? err.message : 'ไม่สามารถสร้างตัวอย่าง PDF ได้'
+          );
+        }
+      } finally {
+        if (!cancelled) setIsRenderingPreview(false);
+      }
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [formData, zoom, isApproved, centralPreparerName, centralApproverName]);
+
+  // Render full-page modal canvas when modal preview opens
+  useEffect(() => {
+    if (!isModalPreviewOpen || !latestPdfBytes || !modalCanvasRef.current) return;
+    let cancelled = false;
+    void renderPdfBytesToCanvas(latestPdfBytes, modalCanvasRef.current, 880).catch((err) => {
+      if (!cancelled) console.warn('Modal PDF render error:', err);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isModalPreviewOpen, latestPdfBytes]);
+
+  const updateField = <K extends keyof QuotationFormData>(
+    key: K,
+    value: QuotationFormData[K]
+  ) => {
+    if (isFormLockedForUser || key === 'quotationNumber') return;
+    setFormData((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const resolveSubmissionRegion = (): ThaiRegionName => {
+    const matchedHosp = hospitals.find(
+      (h) =>
+        (selectedPresetHospitalId && h.id === selectedPresetHospitalId) ||
+        h.name.trim() === formData.hospitalName.trim()
+    );
+    if (matchedHosp && VALID_THAI_REGIONS.includes(matchedHosp.region as ThaiRegionName)) {
+      return matchedHosp.region as ThaiRegionName;
+    }
+    const roleRegion = currentRole.allowedRegions[0];
+    if (roleRegion && VALID_THAI_REGIONS.includes(roleRegion as ThaiRegionName)) {
+      return roleRegion as ThaiRegionName;
+    }
+    return 'ภาคกลาง';
+  };
+
+  const handleSubmitToCentral = async () => {
+    setHasAttemptedSubmit(true);
+    if (!validation.isValid) {
+      onNotify?.('กรุณากรอกข้อมูลที่จำเป็นให้ครบถ้วนและถูกต้องก่อนส่งให้ส่วนกลางอนุมัติ');
+      return;
+    }
+
+    const seqNum = activeRecord ? activeRecord.sequenceNumber : nextAutoSeq.sequenceNumber;
+    const docNum = activeRecord ? activeRecord.quotationNumber : nextAutoSeq.quotationNumber;
+
+    try {
+      setIsSubmittingToCentral(true);
+      const savedId = await submitQuotationToCentral({
+        existingId: activeRecord?.id,
+        quotationNumber: docNum,
+        sequenceNumber: seqNum,
+        region: resolveSubmissionRegion(),
+        formData: {
+          ...formData,
+          quotationNumber: docNum,
+        },
+        centralPreparerName,
+        centralApproverName,
+      });
+      setActiveRecordId(savedId);
+      onNotify?.(
+        `ส่งใบเสนอราคา ${docNum} ให้ส่วนกลางกดอนุมัติ (Approve) เรียบร้อยแล้ว`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'ส่งคำขอให้ส่วนกลางไม่สำเร็จ';
+      onNotify?.(`ส่งคำขอไม่สำเร็จ: ${msg}`);
+    } finally {
+      setIsSubmittingToCentral(false);
+    }
+  };
+
+  const handleCentralApprove = async () => {
+    if (!currentRole.isCentralAdmin) {
+      onNotify?.('เฉพาะ Admin ส่วนกลางเท่านั้นที่กดอนุมัติ (Approve) ได้');
+      return;
+    }
+    if (!activeRecord) {
+      onNotify?.('กรุณาเลือกรายการใบเสนอราคาที่ส่งเข้ามา หรือบันทึกข้อมูลเข้าระบบก่อนกดอนุมัติ');
+      return;
+    }
+    setHasAttemptedSubmit(true);
+    if (!validation.isValid) {
+      onNotify?.('ข้อมูลใบเสนอราคายังไม่สมบูรณ์ กรุณาตรวจสอบก่อนอนุมัติ');
+      return;
+    }
+
+    try {
+      setIsApproving(true);
+      await approveQuotationByCentral({
+        id: activeRecord.id,
+        centralPreparerName: centralPreparerName.trim() || DEFAULT_CENTRAL_PREPARER,
+        centralApproverName: centralApproverName.trim() || DEFAULT_CENTRAL_APPROVER,
+        approvedAtLabel: formatApprovalTimestamp(),
+        reviewNote: centralReviewNote,
+        formData,
+      });
+      onNotify?.(
+        `ส่วนกลางอนุมัติใบเสนอราคา ${activeRecord.quotationNumber} แล้ว — ปลดล็อก Download PDF สำเร็จ`
+      );
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      if (raw.includes('permission-denied') || raw.includes('Missing or insufficient permissions')) {
+        onNotify?.('บัญชี Gmail นี้ยังไม่มีสิทธิ์ Central Admin ในฐานข้อมูล Firestore');
+      } else {
+        onNotify?.(`อนุมัติไม่สำเร็จ: ${raw}`);
+      }
+    } finally {
+      setIsApproving(false);
+    }
+  };
+
+  const handleCentralRequestRevision = async () => {
+    if (!currentRole.isCentralAdmin || !activeRecord) return;
+    const note =
+      centralReviewNote.trim() || 'กรุณาตรวจสอบรายละเอียดและแก้ไขข้อมูลตามคำแนะนำส่วนกลาง';
+    try {
+      setIsReturningRevision(true);
+      await requestQuotationRevisionByCentral({
+        id: activeRecord.id,
+        reviewNote: note,
+      });
+      onNotify?.(`ส่งใบเสนอราคา ${activeRecord.quotationNumber} กลับให้ AM แก้ไขแล้ว`);
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      onNotify?.(`ส่งกลับแก้ไขไม่สำเร็จ: ${raw}`);
+    } finally {
+      setIsReturningRevision(false);
+    }
+  };
+
+  const handlePreviewDocument = async () => {
+    setHasAttemptedSubmit(true);
+    if (!validation.isValid) {
+      onNotify?.('กรุณาตรวจสอบและกรอกข้อมูลที่จำเป็นให้ถูกต้องก่อนแสดงตัวอย่างเอกสาร');
+      return;
+    }
+    try {
+      setIsRenderingPreview(true);
+      const bytes = await generateQuotationPdfBytes(formData, {
+        isApproved,
+        centralPreparerName,
+        centralApproverName,
+      });
+      setLatestPdfBytes(bytes);
+      setIsModalPreviewOpen(true);
+    } catch (err) {
+      setPreviewError(err instanceof Error ? err.message : 'ไม่สามารถแสดงตัวอย่างเอกสารได้');
+    } finally {
+      setIsRenderingPreview(false);
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    // STRICT GUARD: Never allow Download PDF unless Central Admin has approved
+    if (!isApproved) {
+      onNotify?.('ไม่สามารถดาวน์โหลด PDF ได้ ต้องส่งข้อมูลให้ส่วนกลางกด Approve ก่อนเท่านั้น');
+      return;
+    }
+
+    setHasAttemptedSubmit(true);
+    if (!validation.isValid) {
+      onNotify?.('กรุณาแก้ไขข้อมูลที่ไม่ถูกต้องก่อนดาวน์โหลด PDF');
+      return;
+    }
+
+    try {
+      setIsDownloading(true);
+      const bytes = await generateQuotationPdfBytes(formData, {
+        isApproved: true,
+        centralPreparerName,
+        centralApproverName,
+      });
+      setLatestPdfBytes(bytes);
+
+      const safeDocNo = (formData.quotationNumber.trim() || 'Quotation')
+        .replace(/[\\/:*?"<>|]+/g, '-');
+      const blob = new Blob([bytes.slice()], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `HealthRider_Quotation_${safeDocNo}.pdf`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(url);
+
+      onNotify?.(`ดาวน์โหลดใบเสนอราคา ${safeDocNo}.pdf สำเร็จ`);
+    } catch (err) {
+      setPreviewError(err instanceof Error ? err.message : 'ดาวน์โหลด PDF ไม่สำเร็จ');
+    } finally {
+      setIsDownloading(false);
+    }
+  };
+
+  const handleResetForm = () => {
+    if (isFormLockedForUser) {
+      handleStartNewQuotation();
+      return;
+    }
+    const preservedDocNo = activeRecord
+      ? activeRecord.quotationNumber
+      : nextAutoSeq.quotationNumber;
+    setFormData({
+      ...DEFAULT_QUOTATION_DATA,
+      quotationNumber: preservedDocNo,
+      issueDate: getTodayThaiFormattedDate(),
+    });
+    setSelectedPresetHospitalId('');
+    setHasAttemptedSubmit(false);
+    onNotify?.(`รีเซ็ตข้อมูลกลับเป็นค่าเริ่มต้น (คงเลขที่ ${preservedDocNo})`);
+  };
+
+  const handleClearForm = () => {
+    if (isFormLockedForUser) {
+      handleStartNewQuotation();
+      return;
+    }
+    const preservedDocNo = activeRecord
+      ? activeRecord.quotationNumber
+      : nextAutoSeq.quotationNumber;
+    setFormData({
+      ...EMPTY_QUOTATION_DATA,
+      quotationNumber: preservedDocNo,
+    });
+    setSelectedPresetHospitalId('');
+    setHasAttemptedSubmit(false);
+    onNotify?.(`ล้างข้อมูลแบบฟอร์มเรียบร้อยแล้ว (คงเลขที่ ${preservedDocNo})`);
+  };
+
+  const stepZoom = (direction: 'in' | 'out') => {
+    if (direction === 'in') {
+      const next = ZOOM_LEVELS.find((z) => z > zoom + 0.01) || 1.3;
+      setZoom(next);
+    } else {
+      const prev = [...ZOOM_LEVELS].reverse().find((z) => z < zoom - 0.01) || 0.6;
+      setZoom(prev);
+    }
+  };
+
+  const showError = (field: keyof QuotationFormData) =>
+    hasAttemptedSubmit || formData[field] !== '' ? validation.errors[field] : undefined;
+
+  const errorCount = Object.keys(validation.errors).length;
+
+  return (
+    <div className="w-full max-w-full min-w-0 space-y-4 pb-10">
+      {/* Top Action & Status Bar */}
+      <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 shadow-2xs">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <h2 className="text-base font-bold text-slate-900 leading-tight">
+              Health Rider Quotation Generator
+            </h2>
+            <span className="text-xs font-mono font-bold text-teal-800 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded">
+              {formData.quotationNumber}
+            </span>
+          </div>
+          <p className="text-xs text-slate-500 mt-1">
+            ระบบออกเลขที่ใบเสนอราคาอัตโนมัติ · AM ภูมิภาคกรอกและส่งให้ส่วนกลางอนุมัติ (Approve) ก่อนดาวน์โหลด PDF
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap shrink-0">
+          <button
+            type="button"
+            onClick={handleResetForm}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Reset Form</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleClearForm}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Eraser className="w-3.5 h-3.5" />
+            <span>Clear Form</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePreviewDocument}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-teal-600 bg-white hover:bg-teal-50 text-teal-800 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            <span>Preview Document</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!isApproved || isDownloading}
+            onClick={handleDownloadPdf}
+            title={
+              isApproved
+                ? 'ดาวน์โหลดไฟล์ PDF ที่ส่วนกลางอนุมัติแล้ว'
+                : 'ต้องให้ส่วนกลางกด Approve ก่อนจึงจะดาวน์โหลด PDF ได้'
+            }
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition-colors shadow-2xs whitespace-nowrap shrink-0 ${
+              isApproved
+                ? 'bg-teal-700 hover:bg-teal-800 text-white cursor-pointer disabled:opacity-60'
+                : 'bg-slate-200 text-slate-500 border border-slate-300 cursor-not-allowed'
+            }`}
+          >
+            {isDownloading ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : isApproved ? (
+              <Download className="w-3.5 h-3.5" />
+            ) : (
+              <Lock className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {isDownloading
+                ? 'กำลังสร้าง PDF...'
+                : isApproved
+                ? 'Download PDF'
+                : 'รอส่วนกลาง Approve'}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Approval Queue Bar */}
+      <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3 shadow-2xs">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+          <div className="flex items-center gap-3 flex-wrap">
+            <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
+              รายการคำขอใบเสนอราคา (Approval Queue)
+            </h3>
+            <div className="flex items-center gap-3 text-xs text-slate-600 tabular-nums">
+              <span>
+                รออนุมัติ <strong className="text-amber-700">{queueCounts.pending}</strong>
+              </span>
+              <span className="text-slate-300">|</span>
+              <span>
+                ส่งกลับแก้ไข <strong className="text-rose-700">{queueCounts.revision}</strong>
+              </span>
+              <span className="text-slate-300">|</span>
+              <span>
+                อนุมัติแล้ว <strong className="text-emerald-700">{queueCounts.approved}</strong>
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            <select
+              value={statusFilter}
+              onChange={(e) =>
+                setStatusFilter(
+                  e.target.value as 'all' | 'pending_approval' | 'approved' | 'revision_requested'
+                )
+              }
+              className="px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg text-slate-700 focus:outline-teal-600"
+            >
+              <option value="all">ทุกสถานะ ({queueCounts.total})</option>
+              <option value="pending_approval">รออนุมัติ ({queueCounts.pending})</option>
+              <option value="revision_requested">ส่งกลับแก้ไข ({queueCounts.revision})</option>
+              <option value="approved">อนุมัติแล้ว ({queueCounts.approved})</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={handleStartNewQuotation}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeRecordId === null
+                  ? 'bg-slate-900 text-white'
+                  : 'border border-slate-300 bg-white hover:bg-slate-50 text-slate-800'
+              }`}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>สร้างฉบับใหม่ ({nextAutoSeq.quotationNumber})</span>
+            </button>
+          </div>
+        </div>
+
+        {recordsError && (
+          <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">
+            ไม่สามารถโหลดคิวอนุมัติจากฐานข้อมูลได้: {recordsError}
+          </div>
+        )}
+
+        {recordsLoading ? (
+          <div className="flex items-center gap-2 text-xs text-slate-500 py-2">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-teal-700" />
+            <span>กำลังโหลดรายการใบเสนอราคา...</span>
+          </div>
+        ) : filteredQueueRecords.length === 0 ? (
+          <div className="text-xs text-slate-500 py-2 border-t border-slate-100">
+            ยังไม่มีคำขอในสถานะที่เลือก — กรอกแบบฟอร์มด้านล่างแล้วกด{' '}
+            <strong className="text-slate-700">"ส่งให้ส่วนกลางอนุมัติ"</strong> เพื่อสร้างคำขอเลขที่{' '}
+            <span className="font-mono font-semibold text-teal-800">{nextAutoSeq.quotationNumber}</span>
+          </div>
+        ) : (
+          <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1 pt-0.5">
+            {filteredQueueRecords.map((rec) => {
+              const meta = getStatusMeta(rec.status);
+              const isSelected = activeRecordId === rec.id;
+              const recPricing = computeQuotationPricing(rec.formData);
+              return (
+                <button
+                  key={rec.id}
+                  type="button"
+                  onClick={() => handleSelectRecord(rec)}
+                  className={`min-w-[230px] max-w-[260px] text-left p-3 rounded-lg border transition-all shrink-0 cursor-pointer ${
+                    isSelected
+                      ? 'border-teal-600 bg-teal-50/50 ring-1 ring-teal-600'
+                      : 'border-slate-200 bg-slate-50/50 hover:bg-white hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-mono font-bold text-slate-900">
+                      {rec.quotationNumber}
+                    </span>
+                    <span className={`text-[11px] font-semibold ${meta.textClass}`}>
+                      {meta.shortLabel}
+                    </span>
+                  </div>
+                  <div className="text-xs font-semibold text-slate-800 truncate mt-1">
+                    {rec.formData.hospitalName || 'ไม่ระบุโรงพยาบาล'}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 mt-1.5 text-[11px] text-slate-500">
+                    <span className="truncate">
+                      {rec.region} · {rec.createdByName}
+                    </span>
+                    <span className="font-mono font-semibold text-slate-700 tabular-nums shrink-0">
+                      {formatThaiCurrency(recPricing.grandTotalNum)} บ.
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Active Record Workflow Status Banner */}
+      {activeRecord ? (
+        <div
+          className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs ${
+            getStatusMeta(activeRecord.status).borderClass
+          }`}
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            {activeRecord.status === 'approved' ? (
+              <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+            ) : activeRecord.status === 'revision_requested' ? (
+              <AlertCircle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+            ) : (
+              <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            )}
+            <div className="space-y-0.5 min-w-0">
+              <div className="font-bold text-slate-900">
+                เอกสาร {activeRecord.quotationNumber} · {getStatusMeta(activeRecord.status).label}
+              </div>
+              <div className="text-slate-600">
+                ผู้ส่งคำขอ: {activeRecord.createdByName} ({activeRecord.region})
+                {activeRecord.status === 'approved' && activeRecord.approvedByName && (
+                  <span>
+                    {' '}
+                    · อนุมัติโดยส่วนกลาง: <strong>{activeRecord.approvedByName}</strong> (
+                    {activeRecord.approvedAtLabel})
+                  </span>
+                )}
+              </div>
+              {activeRecord.reviewNote && (
+                <div className="text-slate-800 pt-0.5">
+                  <strong>หมายเหตุส่วนกลาง:</strong> {activeRecord.reviewNote}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {activeRecord.status === 'approved' && (
+            <button
+              type="button"
+              onClick={handleStartNewQuotation}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-50 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>สร้างใบเสนอราคาใหม่</span>
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-3 text-xs text-slate-700">
+          <div className="flex items-center gap-2 min-w-0">
+            <Lock className="w-4 h-4 text-slate-500 shrink-0" />
+            <span>
+              กำลังจัดทำร่างฉบับใหม่เลขที่{' '}
+              <strong className="font-mono text-slate-900">{nextAutoSeq.quotationNumber}</strong>{' '}
+              — หลังกรอกข้อมูลครบ กรุณากด <strong>"ส่งให้ส่วนกลางอนุมัติ (Approve)"</strong> เพื่อปลดล็อก Download PDF
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Validation Alert Summary */}
+      {hasAttemptedSubmit && !validation.isValid && (
+        <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2.5 text-xs text-rose-900">
+          <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <div className="font-bold">
+              พบข้อมูลไม่ครบถ้วนหรือไม่ถูกต้อง ({errorCount} รายการ)
+            </div>
+            <div className="text-rose-700">
+              {Object.values(validation.errors).slice(0, 4).join(' · ')}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main 2-Column Split */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        {/* LEFT COLUMN: Structured Data Entry Form (5 cols) */}
+        <div className="xl:col-span-5 space-y-4">
+          {/* Quick-Fill from Hospital Registry */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800">
+                ดึงข้อมูลจากทะเบียนโรงพยาบาล (ทางเลือก)
+              </span>
+              <span className="text-[11px] text-slate-500">
+                {visibleHospitals.length} แห่ง
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input
+                type="text"
+                disabled={isFormLockedForUser}
+                value={hospitalQuickSearch}
+                onChange={(e) => setHospitalQuickSearch(e.target.value)}
+                placeholder="พิมพ์ค้นหา รพ. หรือจังหวัด..."
+                className="w-full px-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-teal-600 focus:bg-white text-slate-900 disabled:opacity-60"
+              />
+              <select
+                disabled={isFormLockedForUser}
+                value={selectedPresetHospitalId}
+                onChange={(e) => {
+                  const found = hospitals.find((h) => h.id === e.target.value);
+                  if (found) applyHospitalToForm(found);
+                }}
+                className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-teal-600 text-slate-800 disabled:opacity-60"
+              >
+                <option value="">-- เลือกโรงพยาบาล --</option>
+                {visibleHospitals.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.name} ({h.province})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Section 1: ข้อมูลโรงพยาบาล */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3.5">
+            <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
+              <Building2 className="w-4 h-4 text-teal-700 shrink-0" />
+              <h3 className="text-sm font-bold text-slate-900">1. ข้อมูลโรงพยาบาล</h3>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-semibold text-slate-700">
+                  ชื่อโรงพยาบาล <span className="text-rose-600">*</span>
+                </label>
+                <span className="text-[11px] text-slate-400 tabular-nums">
+                  {formData.hospitalName.length}/120
+                </span>
+              </div>
+              <input
+                type="text"
+                disabled={isFormLockedForUser}
+                value={formData.hospitalName}
+                onChange={(e) => updateField('hospitalName', e.target.value)}
+                placeholder="เช่น โรงพยาบาลเขาวง"
+                className={`w-full px-3 py-2 text-xs rounded-lg border focus:outline-teal-600 transition-colors disabled:opacity-70 ${
+                  showError('hospitalName')
+                    ? 'border-rose-400 bg-rose-50/40'
+                    : 'border-slate-300 bg-slate-50 focus:bg-white'
+                }`}
+              />
+              {showError('hospitalName') && (
+                <p className="text-[11px] text-rose-600 mt-1">{showError('hospitalName')}</p>
+              )}
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-semibold text-slate-700">
+                  ที่อยู่โรงพยาบาล <span className="text-rose-600">*</span>
+                </label>
+                <span className="text-[11px] text-slate-400 tabular-nums">
+                  {formData.hospitalAddress.length}/220
+                </span>
+              </div>
+              <textarea
+                rows={2}
+                disabled={isFormLockedForUser}
+                value={formData.hospitalAddress}
+                onChange={(e) => updateField('hospitalAddress', e.target.value)}
+                placeholder="เลขที่ หมู่ ตำบล อำเภอ จังหวัด รหัสไปรษณีย์"
+                className={`w-full px-3 py-2 text-xs rounded-lg border focus:outline-teal-600 transition-colors resize-none disabled:opacity-70 ${
+                  showError('hospitalAddress')
+                    ? 'border-rose-400 bg-rose-50/40'
+                    : 'border-slate-300 bg-slate-50 focus:bg-white'
+                }`}
+              />
+              {showError('hospitalAddress') && (
+                <p className="text-[11px] text-rose-600 mt-1">{showError('hospitalAddress')}</p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                เลขประจำตัวผู้เสียภาษี (ถ้ามี)
+              </label>
+              <input
+                type="text"
+                disabled={isFormLockedForUser}
+                value={formData.hospitalTaxId}
+                onChange={(e) => updateField('hospitalTaxId', e.target.value)}
+                placeholder="ตัวเลข 13 หลัก (ไม่บังคับ)"
+                className={`w-full px-3 py-2 text-xs rounded-lg border font-mono focus:outline-teal-600 transition-colors disabled:opacity-70 ${
+                  showError('hospitalTaxId')
+                    ? 'border-rose-400 bg-rose-50/40'
+                    : 'border-slate-300 bg-slate-50 focus:bg-white'
+                }`}
+              />
+              {showError('hospitalTaxId') && (
+                <p className="text-[11px] text-rose-600 mt-1">{showError('hospitalTaxId')}</p>
+              )}
+            </div>
+          </div>
+
+          {/* Section 2: ข้อมูลเอกสาร */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3.5">
+            <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
+              <FileText className="w-4 h-4 text-teal-700 shrink-0" />
+              <h3 className="text-sm font-bold text-slate-900">2. ข้อมูลเอกสาร</h3>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-semibold text-slate-700">
+                    เลขที่เอกสาร (อัตโนมัติ)
+                  </label>
+                  <span className="text-[11px] text-teal-700 font-medium">Auto</span>
+                </div>
+                <input
+                  type="text"
+                  readOnly
+                  value={formData.quotationNumber}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 bg-slate-100 text-slate-900 font-mono font-bold cursor-default"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  ระบบรันเลขที่ใบเสนอราคาต่อเนื่องให้อัตโนมัติ
+                </p>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-semibold text-slate-700">
+                    วันที่ออกเอกสาร <span className="text-rose-600">*</span>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={isFormLockedForUser}
+                    onClick={() => updateField('issueDate', getTodayThaiFormattedDate())}
+                    className="text-[11px] text-teal-700 hover:underline font-medium inline-flex items-center gap-1 disabled:opacity-50"
+                  >
+                    <Calendar className="w-3 h-3" />
+                    <span>วันนี้</span>
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  disabled={isFormLockedForUser}
+                  value={formData.issueDate}
+                  onChange={(e) => updateField('issueDate', e.target.value)}
+                  placeholder="เช่น 27 พฤศจิกายน 2569"
+                  className={`w-full px-3 py-2 text-xs rounded-lg border focus:outline-teal-600 disabled:opacity-70 ${
+                    showError('issueDate')
+                      ? 'border-rose-400 bg-rose-50/40'
+                      : 'border-slate-300 bg-slate-50 focus:bg-white'
+                  }`}
+                />
+                {showError('issueDate') && (
+                  <p className="text-[11px] text-rose-600 mt-1">{showError('issueDate')}</p>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                ชื่อหน่วยงาน (ช่อง "เรียน") <span className="text-rose-600">*</span>
+              </label>
+              <input
+                type="text"
+                disabled={isFormLockedForUser}
+                value={formData.agencyName}
+                onChange={(e) => updateField('agencyName', e.target.value)}
+                placeholder="เช่น ผู้อำนวยการ โรงพยาบาลเขาวง"
+                className={`w-full px-3 py-2 text-xs rounded-lg border focus:outline-teal-600 disabled:opacity-70 ${
+                  showError('agencyName')
+                    ? 'border-rose-400 bg-rose-50/40'
+                    : 'border-slate-300 bg-slate-50 focus:bg-white'
+                }`}
+              />
+              {showError('agencyName') && (
+                <p className="text-[11px] text-rose-600 mt-1">{showError('agencyName')}</p>
+              )}
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-semibold text-slate-700">
+                  ชื่อบริการ <span className="text-rose-600">*</span>
+                </label>
+                <span className="text-[11px] text-slate-400 tabular-nums">
+                  {formData.serviceName.length}/110
+                </span>
+              </div>
+              <input
+                type="text"
+                disabled={isFormLockedForUser}
+                value={formData.serviceName}
+                onChange={(e) => updateField('serviceName', e.target.value)}
+                placeholder="ค่าขนส่งจัดส่งยาและเวชภัณฑ์ (Health Rider)"
+                className={`w-full px-3 py-2 text-xs rounded-lg border focus:outline-teal-600 disabled:opacity-70 ${
+                  showError('serviceName')
+                    ? 'border-rose-400 bg-rose-50/40'
+                    : 'border-slate-300 bg-slate-50 focus:bg-white'
+                }`}
+              />
+              {showError('serviceName') && (
+                <p className="text-[11px] text-rose-600 mt-1">{showError('serviceName')}</p>
+              )}
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-semibold text-slate-700">
+                  หน่วยนับ <span className="text-rose-600">*</span>
+                </label>
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  {['ธุรกรรม', 'ครั้ง', 'เดือน'].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      disabled={isFormLockedForUser}
+                      onClick={() => updateField('unitName', preset)}
+                      className={`px-2 py-0.5 rounded border transition-colors disabled:opacity-50 ${
+                        formData.unitName === preset
+                          ? 'bg-teal-50 border-teal-600 text-teal-800 font-semibold'
+                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <input
+                type="text"
+                disabled={isFormLockedForUser}
+                value={formData.unitName}
+                onChange={(e) => updateField('unitName', e.target.value)}
+                placeholder="เช่น ธุรกรรม / ครั้ง / เดือน"
+                className={`w-full px-3 py-2 text-xs rounded-lg border focus:outline-teal-600 disabled:opacity-70 ${
+                  showError('unitName')
+                    ? 'border-rose-400 bg-rose-50/40'
+                    : 'border-slate-300 bg-slate-50 focus:bg-white'
+                }`}
+              />
+              {showError('unitName') && (
+                <p className="text-[11px] text-rose-600 mt-1">{showError('unitName')}</p>
+              )}
+            </div>
+
+            {/* Optional Sub-rows */}
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => setShowAdvancedDetails(!showAdvancedDetails)}
+                className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900"
+              >
+                {showAdvancedDetails ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+                <span>รายละเอียดบริการย่อยในตาราง (แก้ไขได้)</span>
+              </button>
+
+              {showAdvancedDetails && (
+                <div className="mt-3 space-y-2.5 pt-2.5 border-t border-slate-100">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      ปริมาณการให้บริการ
+                    </label>
+                    <input
+                      type="text"
+                      disabled={isFormLockedForUser}
+                      value={formData.serviceVolumeText}
+                      onChange={(e) => updateField('serviceVolumeText', e.target.value)}
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-slate-50 focus:bg-white focus:outline-teal-600 disabled:opacity-70"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      ระยะเวลาให้บริการ
+                    </label>
+                    <input
+                      type="text"
+                      disabled={isFormLockedForUser}
+                      value={formData.servicePeriodText}
+                      onChange={(e) => updateField('servicePeriodText', e.target.value)}
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-slate-50 focus:bg-white focus:outline-teal-600 disabled:opacity-70"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      รูปแบบการจัดส่ง
+                    </label>
+                    <input
+                      type="text"
+                      disabled={isFormLockedForUser}
+                      value={formData.deliveryMethodText}
+                      onChange={(e) => updateField('deliveryMethodText', e.target.value)}
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-slate-50 focus:bg-white focus:outline-teal-600 disabled:opacity-70"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      รูปแบบใบสั่งจ้าง/สัญญา
+                    </label>
+                    <input
+                      type="text"
+                      disabled={isFormLockedForUser}
+                      value={formData.contractTypeText}
+                      onChange={(e) => updateField('contractTypeText', e.target.value)}
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-slate-50 focus:bg-white focus:outline-teal-600 disabled:opacity-70"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Section 3: ข้อมูลราคา */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3.5">
+            <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
+              <Calculator className="w-4 h-4 text-teal-700 shrink-0" />
+              <h3 className="text-sm font-bold text-slate-900">3. ข้อมูลราคาและวงเงิน</h3>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  จำนวน ({formData.unitName || 'หน่วย'}) <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  disabled={isFormLockedForUser}
+                  value={formData.quantity}
+                  onChange={(e) => updateField('quantity', e.target.value)}
+                  className={`w-full px-3 py-2 text-xs rounded-lg border font-mono tabular-nums focus:outline-teal-600 disabled:opacity-70 ${
+                    showError('quantity')
+                      ? 'border-rose-400 bg-rose-50/40'
+                      : 'border-slate-300 bg-slate-50 focus:bg-white'
+                  }`}
+                />
+                {showError('quantity') && (
+                  <p className="text-[11px] text-rose-600 mt-1">{showError('quantity')}</p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  ราคาต่อหน่วย (บาท) <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  disabled={isFormLockedForUser}
+                  value={formData.unitPrice}
+                  onChange={(e) => updateField('unitPrice', e.target.value)}
+                  className={`w-full px-3 py-2 text-xs rounded-lg border font-mono tabular-nums focus:outline-teal-600 disabled:opacity-70 ${
+                    showError('unitPrice')
+                      ? 'border-rose-400 bg-rose-50/40'
+                      : 'border-slate-300 bg-slate-50 focus:bg-white'
+                  }`}
+                />
+                {showError('unitPrice') && (
+                  <p className="text-[11px] text-rose-600 mt-1">{showError('unitPrice')}</p>
+                )}
+              </div>
+            </div>
+
+            {/* Subtotal */}
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-semibold text-slate-700">
+                  ราคารวม (บาท)
+                </label>
+                <label className="flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={isFormLockedForUser}
+                    checked={formData.manualSubtotalEnabled}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setFormData((prev) => ({
+                        ...prev,
+                        manualSubtotalEnabled: checked,
+                        manualSubtotal: checked
+                          ? String(computeQuotationPricing(prev).subtotalNum)
+                          : prev.manualSubtotal,
+                      }));
+                    }}
+                    className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                  />
+                  <span>แก้ไขราคารวมเอง</span>
+                </label>
+              </div>
+              {formData.manualSubtotalEnabled ? (
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  disabled={isFormLockedForUser}
+                  value={formData.manualSubtotal}
+                  onChange={(e) => updateField('manualSubtotal', e.target.value)}
+                  className={`w-full px-3 py-2 text-xs rounded-lg border font-mono tabular-nums focus:outline-teal-600 disabled:opacity-70 ${
+                    showError('manualSubtotal')
+                      ? 'border-rose-400 bg-rose-50/40'
+                      : 'border-slate-300 bg-white'
+                  }`}
+                />
+              ) : (
+                <div className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 bg-slate-50 font-mono font-semibold text-slate-900 tabular-nums">
+                  {formatThaiCurrency(pricing.subtotalNum)}
+                </div>
+              )}
+              {showError('manualSubtotal') && (
+                <p className="text-[11px] text-rose-600 mt-1">{showError('manualSubtotal')}</p>
+              )}
+            </div>
+
+            {/* วงเงิน */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                วงเงินสัญญา / งบประมาณ (บาท — ถ้ามี)
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                disabled={isFormLockedForUser}
+                value={formData.budgetLimit}
+                onChange={(e) => updateField('budgetLimit', e.target.value)}
+                placeholder="เว้นว่างไว้หากไม่ระบุวงเงินในตาราง"
+                className={`w-full px-3 py-2 text-xs rounded-lg border font-mono tabular-nums focus:outline-teal-600 disabled:opacity-70 ${
+                  showError('budgetLimit')
+                    ? 'border-rose-400 bg-rose-50/40'
+                    : 'border-slate-300 bg-slate-50 focus:bg-white'
+                }`}
+              />
+              {showError('budgetLimit') && (
+                <p className="text-[11px] text-rose-600 mt-1">{showError('budgetLimit')}</p>
+              )}
+            </div>
+
+            {/* VAT Condition */}
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-slate-700">
+                ภาษีมูลค่าเพิ่ม (ตามเงื่อนไขเอกสาร)
+              </label>
+              <select
+                disabled={isFormLockedForUser}
+                value={formData.vatMode}
+                onChange={(e) => updateField('vatMode', e.target.value as VatConditionMode)}
+                className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white focus:outline-teal-600 text-slate-800 disabled:opacity-70"
+              >
+                <option value="exempt">ยกเว้นภาษีมูลค่าเพิ่ม (มาตรา 81(1)(ณ) — ตามต้นฉบับ)</option>
+                <option value="vat7">คิดภาษีมูลค่าเพิ่ม 7%</option>
+                <option value="custom">กำหนดยอดภาษีมูลค่าเพิ่มเอง</option>
+              </select>
+
+              {formData.vatMode === 'custom' && (
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  disabled={isFormLockedForUser}
+                  value={formData.customVatAmount}
+                  onChange={(e) => updateField('customVatAmount', e.target.value)}
+                  placeholder="ระบุจำนวนเงิน VAT (บาท)"
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white font-mono tabular-nums focus:outline-teal-600 disabled:opacity-70"
+                />
+              )}
+            </div>
+
+            {/* Grand Total Readout */}
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-700">ภาษีมูลค่าเพิ่ม</span>
+                <span className="font-mono tabular-nums text-slate-800">
+                  {formData.vatMode === 'exempt' && pricing.vatNum === 0
+                    ? 'ยกเว้น (0.00)'
+                    : `${formatThaiCurrency(pricing.vatNum)} บาท`}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-sm pt-1 border-t border-slate-200">
+                <span className="font-bold text-slate-900">จำนวนเงินทั้งสิ้น</span>
+                <span className="font-mono font-bold text-teal-800 tabular-nums">
+                  {formatThaiCurrency(pricing.grandTotalNum)} บาท
+                </span>
+              </div>
+              <div className="text-xs text-slate-600 pt-0.5">
+                ตัวอักษร: <span className="font-semibold text-slate-900">{pricing.thaiBahtText}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Section 4: ข้อมูลผู้รับผิดชอบ */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3.5">
+            <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
+              <UserCheck className="w-4 h-4 text-teal-700 shrink-0" />
+              <h3 className="text-sm font-bold text-slate-900">
+                4. ข้อมูลผู้รับผิดชอบ (Account Manager)
+              </h3>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                ชื่อผู้รับผิดชอบ <span className="text-rose-600">*</span>
+              </label>
+              <input
+                type="text"
+                disabled={isFormLockedForUser}
+                value={formData.amName}
+                onChange={(e) => updateField('amName', e.target.value)}
+                placeholder="เช่น เจนจิรา ยอจำปา"
+                className={`w-full px-3 py-2 text-xs rounded-lg border focus:outline-teal-600 disabled:opacity-70 ${
+                  showError('amName')
+                    ? 'border-rose-400 bg-rose-50/40'
+                    : 'border-slate-300 bg-slate-50 focus:bg-white'
+                }`}
+              />
+              {showError('amName') && (
+                <p className="text-[11px] text-rose-600 mt-1">{showError('amName')}</p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  เบอร์โทรศัพท์ <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="tel"
+                  disabled={isFormLockedForUser}
+                  value={formData.amPhone}
+                  onChange={(e) => updateField('amPhone', e.target.value)}
+                  placeholder="090-4500241"
+                  className={`w-full px-3 py-2 text-xs rounded-lg border font-mono focus:outline-teal-600 disabled:opacity-70 ${
+                    showError('amPhone')
+                      ? 'border-rose-400 bg-rose-50/40'
+                      : 'border-slate-300 bg-slate-50 focus:bg-white'
+                  }`}
+                />
+                {showError('amPhone') && (
+                  <p className="text-[11px] text-rose-600 mt-1">{showError('amPhone')}</p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  อีเมล <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="email"
+                  disabled={isFormLockedForUser}
+                  value={formData.amEmail}
+                  onChange={(e) => updateField('amEmail', e.target.value)}
+                  placeholder="name@company.com"
+                  className={`w-full px-3 py-2 text-xs rounded-lg border font-mono focus:outline-teal-600 disabled:opacity-70 ${
+                    showError('amEmail')
+                      ? 'border-rose-400 bg-rose-50/40'
+                      : 'border-slate-300 bg-slate-50 focus:bg-white'
+                  }`}
+                />
+                {showError('amEmail') && (
+                  <p className="text-[11px] text-rose-600 mt-1">{showError('amEmail')}</p>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Section 5: ส่วนลงนามส่วนกลาง & การส่งขออนุมัติ / กด Approve */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3.5">
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <Stamp className="w-4 h-4 text-teal-700 shrink-0" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  5. ส่วนลงนามและอนุมัติ (ส่วนกลาง)
+                </h3>
+              </div>
+              <span className="text-[11px] font-medium text-slate-500">
+                {currentRole.isCentralAdmin ? 'สิทธิ์ Admin ส่วนกลาง' : 'ควบคุมโดยส่วนกลาง'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  ผู้จัดทำ (ส่วนกลาง)
+                </label>
+                <input
+                  type="text"
+                  readOnly={!currentRole.isCentralAdmin}
+                  value={centralPreparerName}
+                  onChange={(e) => setCentralPreparerName(e.target.value)}
+                  className={`w-full px-3 py-2 text-xs rounded-lg border ${
+                    currentRole.isCentralAdmin
+                      ? 'border-slate-300 bg-white focus:outline-teal-600 text-slate-900'
+                      : 'border-slate-200 bg-slate-100 text-slate-700 cursor-default'
+                  }`}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  ผู้อนุมัติ (ส่วนกลาง)
+                </label>
+                <input
+                  type="text"
+                  readOnly={!currentRole.isCentralAdmin}
+                  value={centralApproverName}
+                  onChange={(e) => setCentralApproverName(e.target.value)}
+                  className={`w-full px-3 py-2 text-xs rounded-lg border ${
+                    currentRole.isCentralAdmin
+                      ? 'border-slate-300 bg-white focus:outline-teal-600 text-slate-900'
+                      : 'border-slate-200 bg-slate-100 text-slate-700 cursor-default'
+                  }`}
+                />
+              </div>
+            </div>
+
+            {!currentRole.isCentralAdmin && (
+              <p className="text-[11px] text-slate-500">
+                ชื่อผู้จัดทำและผู้อนุมัติเป็นของทีมส่วนกลางและลงนามโดยส่วนกลางเท่านั้น ลายเซ็นจะเปิดใช้งานทันทีหลังส่วนกลางกด Approve
+              </p>
+            )}
+
+            {currentRole.isCentralAdmin && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  หมายเหตุการอนุมัติ / ส่งกลับแก้ไข (ส่วนกลาง)
+                </label>
+                <textarea
+                  rows={2}
+                  value={centralReviewNote}
+                  onChange={(e) => setCentralReviewNote(e.target.value)}
+                  placeholder="ระบุความเห็นเพิ่มเติมถึง AM ภูมิภาค (ถ้ามี)"
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 bg-slate-50 focus:bg-white focus:outline-teal-600 resize-none"
+                />
+              </div>
+            )}
+
+            {/* Submit / Approve Action Controls */}
+            <div className="pt-1 flex flex-col gap-2">
+              {(!activeRecord || activeRecord.status !== 'approved') && (
+                <button
+                  type="button"
+                  disabled={isSubmittingToCentral}
+                  onClick={handleSubmitToCentral}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  {isSubmittingToCentral ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Send className="w-4 h-4" />
+                  )}
+                  <span>
+                    {isSubmittingToCentral
+                      ? 'กำลังส่งข้อมูลให้ส่วนกลาง...'
+                      : activeRecord
+                      ? 'อัปเดตข้อมูลและส่งขออนุมัติใหม่'
+                      : `ส่งข้อมูล (${nextAutoSeq.quotationNumber}) ให้ส่วนกลางอนุมัติ`}
+                  </span>
+                </button>
+              )}
+
+              {currentRole.isCentralAdmin && activeRecord && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={isApproving || activeRecord.status === 'approved'}
+                    onClick={handleCentralApprove}
+                    className={`inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                      activeRecord.status === 'approved'
+                        ? 'bg-emerald-50 border border-emerald-200 text-emerald-700 cursor-default'
+                        : 'bg-teal-700 hover:bg-teal-800 text-white cursor-pointer disabled:opacity-60'
+                    }`}
+                  >
+                    {isApproving ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <ShieldCheck className="w-4 h-4" />
+                    )}
+                    <span>
+                      {activeRecord.status === 'approved'
+                        ? 'อนุมัติเรียบร้อยแล้ว'
+                        : isApproving
+                        ? 'กำลังอนุมัติ...'
+                        : 'อนุมัติใบเสนอราคา (Approve)'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isReturningRevision}
+                    onClick={handleCentralRequestRevision}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg border border-rose-300 bg-white hover:bg-rose-50 disabled:opacity-60 text-rose-700 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    {isReturningRevision ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Undo2 className="w-4 h-4" />
+                    )}
+                    <span>ส่งกลับให้ AM แก้ไข</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* RIGHT COLUMN: Real-Time PDF Preview Workbench (7 cols) */}
+        <div className="xl:col-span-7 xl:sticky xl:top-20 space-y-3">
+          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-2xs">
+            {/* Preview Toolbar */}
+            <div className="px-4 py-2.5 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-xs font-bold text-slate-800 whitespace-nowrap">
+                  ตัวอย่างเอกสาร (Real-Time PDF Preview)
+                </span>
+                <span className="text-xs text-slate-400" aria-hidden="true">·</span>
+                {isApproved ? (
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 whitespace-nowrap">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>ส่วนกลางอนุมัติแล้ว · พร้อมดาวน์โหลด</span>
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 whitespace-nowrap">
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>ร่างเอกสาร · รอส่วนกลาง Approve</span>
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => stepZoom('out')}
+                  disabled={zoom <= 0.6}
+                  className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-700 transition-colors cursor-pointer"
+                  title="ซูมออก"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <span className="text-xs font-mono font-semibold text-slate-700 w-12 text-center tabular-nums">
+                  {Math.round(zoom * 100)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => stepZoom('in')}
+                  disabled={zoom >= 1.3}
+                  className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-700 transition-colors cursor-pointer"
+                  title="ซูมเข้า"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoom(0.85)}
+                  className="px-2 py-1 text-[11px] font-medium rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 transition-colors cursor-pointer"
+                >
+                  พอดีหน้า
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePreviewDocument}
+                  className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 transition-colors cursor-pointer"
+                  title="ขยายเต็มจอ"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Canvas Viewport */}
+            <div
+              ref={previewContainerRef}
+              className="bg-slate-200/75 p-4 sm:p-6 overflow-auto max-h-[calc(100vh-14rem)] min-h-[540px] flex justify-center items-start relative"
+            >
+              {isRenderingPreview && !latestPdfBytes && (
+                <div className="flex flex-col items-center gap-2 py-24 text-slate-600">
+                  <Loader2 className="w-6 h-6 animate-spin text-teal-700" />
+                  <span className="text-xs font-medium">กำลังโหลดไฟล์ PDF ต้นฉบับ...</span>
+                </div>
+              )}
+
+              {previewError && (
+                <div className="p-4 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 max-w-md text-center">
+                  {previewError}
+                </div>
+              )}
+
+              <div className="relative bg-white shadow-lg border border-slate-300/80">
+                {isRenderingPreview && latestPdfBytes && (
+                  <div className="absolute top-3 right-3 z-10 px-2.5 py-1 rounded-md bg-slate-900/80 text-white text-[11px] font-medium flex items-center gap-1.5">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    <span>กำลังอัปเดต...</span>
+                  </div>
+                )}
+                <canvas
+                  ref={previewCanvasRef}
+                  className="block max-w-none"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Full-Size Modal Preview */}
+      {isModalPreviewOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-3 sm:p-6">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 truncate">
+                  ตัวอย่างใบเสนอราคา {formData.quotationNumber || 'Quotation'}
+                </h3>
+                <p className="text-xs text-slate-500 truncate">
+                  {formData.hospitalName || 'โรงพยาบาล'} · {formatThaiCurrency(pricing.grandTotalNum)} บาท
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={!isApproved || isDownloading}
+                  onClick={handleDownloadPdf}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                    isApproved
+                      ? 'bg-teal-700 hover:bg-teal-800 text-white cursor-pointer disabled:opacity-60'
+                      : 'bg-slate-200 text-slate-500 border border-slate-300 cursor-not-allowed'
+                  }`}
+                >
+                  {isApproved ? <Download className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                  <span>{isApproved ? 'Download PDF' : 'รอส่วนกลาง Approve'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsModalPreviewOpen(false)}
+                  className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 cursor-pointer"
+                  aria-label="ปิดหน้าต่างตัวอย่าง"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto bg-slate-200/80 p-4 sm:p-6 flex justify-center items-start">
+              <div className="bg-white shadow-xl border border-slate-300">
+                <canvas ref={modalCanvasRef} className="block" />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

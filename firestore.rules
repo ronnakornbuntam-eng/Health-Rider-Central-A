@@ -1,0 +1,217 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedGmail() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() <= 160 &&
+        request.auth.token.email.matches('^[^@]+@[gG][mM][aA][iI][lL]\\.[cC][oO][mM]$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedGmail() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'ronnakorn2558@gmail.com'
+      );
+    }
+
+    function isValidRegionScope(scope) {
+      return scope is string &&
+        scope.size() >= 1 &&
+        scope.size() <= 40 &&
+        scope in ['all', 'ภาคกลาง', 'ภาคเหนือ', 'ภาคตะวันออกเฉียงเหนือ', 'ภาคตะวันออก', 'ภาคตะวันตก', 'ภาคใต้'];
+    }
+
+    function isValidThaiRegion(reg) {
+      return reg is string &&
+        reg.size() >= 1 &&
+        reg.size() <= 40 &&
+        reg in ['ภาคกลาง', 'ภาคเหนือ', 'ภาคตะวันออกเฉียงเหนือ', 'ภาคตะวันออก', 'ภาคตะวันตก', 'ภาคใต้'];
+    }
+
+    function isValidUserAccessProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'regionScope', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'regionScope', 'createdAt', 'updatedAt']) &&
+        data.uid is string &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.email is string &&
+        data.email.size() >= 11 &&
+        data.email.size() <= 160 &&
+        data.email.matches('^[^@]+@[gG][mM][aA][iI][lL]\\.[cC][oO][mM]$') &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 120 &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
+        isValidRegionScope(data.regionScope) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidQuotationFormData(fd) {
+      return fd is map &&
+        fd.keys().hasAll([
+          'hospitalName', 'hospitalAddress', 'hospitalTaxId',
+          'quotationNumber', 'issueDate', 'agencyName', 'serviceName', 'unitName',
+          'serviceVolumeText', 'servicePeriodText', 'deliveryMethodText', 'contractTypeText',
+          'quantity', 'unitPrice', 'manualSubtotalEnabled', 'manualSubtotal',
+          'budgetLimit', 'vatMode', 'customVatAmount',
+          'amName', 'amPhone', 'amEmail'
+        ]) &&
+        fd.keys().hasOnly([
+          'hospitalName', 'hospitalAddress', 'hospitalTaxId',
+          'quotationNumber', 'issueDate', 'agencyName', 'serviceName', 'unitName',
+          'serviceVolumeText', 'servicePeriodText', 'deliveryMethodText', 'contractTypeText',
+          'quantity', 'unitPrice', 'manualSubtotalEnabled', 'manualSubtotal',
+          'budgetLimit', 'vatMode', 'customVatAmount',
+          'amName', 'amPhone', 'amEmail'
+        ]) &&
+        fd.hospitalName is string && fd.hospitalName.size() >= 1 && fd.hospitalName.size() <= 160 &&
+        fd.hospitalAddress is string && fd.hospitalAddress.size() >= 1 && fd.hospitalAddress.size() <= 300 &&
+        fd.hospitalTaxId is string && fd.hospitalTaxId.size() <= 30 &&
+        fd.quotationNumber is string && fd.quotationNumber.size() >= 1 && fd.quotationNumber.size() <= 40 &&
+        fd.issueDate is string && fd.issueDate.size() >= 1 && fd.issueDate.size() <= 60 &&
+        fd.agencyName is string && fd.agencyName.size() >= 1 && fd.agencyName.size() <= 160 &&
+        fd.serviceName is string && fd.serviceName.size() >= 1 && fd.serviceName.size() <= 160 &&
+        fd.unitName is string && fd.unitName.size() >= 1 && fd.unitName.size() <= 30 &&
+        fd.serviceVolumeText is string && fd.serviceVolumeText.size() <= 120 &&
+        fd.servicePeriodText is string && fd.servicePeriodText.size() <= 120 &&
+        fd.deliveryMethodText is string && fd.deliveryMethodText.size() <= 120 &&
+        fd.contractTypeText is string && fd.contractTypeText.size() <= 120 &&
+        fd.quantity is string && fd.quantity.size() >= 1 && fd.quantity.size() <= 30 &&
+        fd.unitPrice is string && fd.unitPrice.size() >= 1 && fd.unitPrice.size() <= 30 &&
+        fd.manualSubtotalEnabled is bool &&
+        fd.manualSubtotal is string && fd.manualSubtotal.size() <= 30 &&
+        fd.budgetLimit is string && fd.budgetLimit.size() <= 30 &&
+        fd.vatMode is string && fd.vatMode in ['exempt', 'vat7', 'custom'] &&
+        fd.customVatAmount is string && fd.customVatAmount.size() <= 30 &&
+        fd.amName is string && fd.amName.size() >= 1 && fd.amName.size() <= 120 &&
+        fd.amPhone is string && fd.amPhone.size() >= 1 && fd.amPhone.size() <= 40 &&
+        fd.amEmail is string && fd.amEmail.size() >= 1 && fd.amEmail.size() <= 160;
+    }
+
+    function isValidQuotationRequest(data, quotationId) {
+      return data.keys().hasAll([
+          'id', 'quotationNumber', 'sequenceNumber', 'region',
+          'createdByUid', 'createdByEmail', 'createdByName',
+          'status', 'formData', 'centralPreparerName', 'centralApproverName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'quotationNumber', 'sequenceNumber', 'region',
+          'createdByUid', 'createdByEmail', 'createdByName',
+          'status', 'formData', 'centralPreparerName', 'centralApproverName',
+          'reviewNote', 'approvedByEmail', 'approvedByName', 'approvedAtLabel',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && isValidId(data.id) && data.id == quotationId &&
+        data.quotationNumber is string && data.quotationNumber.size() >= 1 && data.quotationNumber.size() <= 40 &&
+        data.sequenceNumber is int && data.sequenceNumber >= 1 &&
+        isValidThaiRegion(data.region) &&
+        data.createdByUid is string && isValidId(data.createdByUid) &&
+        data.createdByEmail is string && data.createdByEmail.size() <= 160 &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120 &&
+        data.status is string && data.status in ['pending_approval', 'approved', 'revision_requested'] &&
+        isValidQuotationFormData(data.formData) &&
+        data.centralPreparerName is string && data.centralPreparerName.size() >= 1 && data.centralPreparerName.size() <= 120 &&
+        data.centralApproverName is string && data.centralApproverName.size() >= 1 && data.centralApproverName.size() <= 120 &&
+        (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 400)) &&
+        (!('approvedByEmail' in data) || (data.approvedByEmail is string && data.approvedByEmail.size() <= 160)) &&
+        (!('approvedByName' in data) || (data.approvedByName is string && data.approvedByName.size() <= 120)) &&
+        (!('approvedAtLabel' in data) || (data.approvedAtLabel is string && data.approvedAtLabel.size() <= 80)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isVerifiedGmail() && (isOwner(userId) || isAdmin());
+      allow list: if isVerifiedGmail() && (isAdmin() || resource.data.uid == request.auth.uid);
+
+      allow create: if isValidId(userId) &&
+        isVerifiedGmail() &&
+        isOwner(userId) &&
+        isValidUserAccessProfile(incoming(), userId) &&
+        incoming().uid == request.auth.uid &&
+        incoming().email == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId) &&
+        isVerifiedGmail() &&
+        (isOwner(userId) || isAdmin()) &&
+        isValidUserAccessProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'regionScope', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    match /quotations/{quotationId} {
+      allow get: if isValidId(quotationId) && isVerifiedGmail() && (isAdmin() || existing().createdByUid == request.auth.uid);
+      allow list: if isVerifiedGmail() && (isAdmin() || resource.data.createdByUid == request.auth.uid);
+
+      allow create: if isValidId(quotationId) &&
+        isVerifiedGmail() &&
+        isValidQuotationRequest(incoming(), quotationId) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdByEmail == request.auth.token.email &&
+        incoming().status == 'pending_approval' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(quotationId) &&
+        isVerifiedGmail() &&
+        isValidQuotationRequest(incoming(), quotationId) &&
+        incoming().id == existing().id &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdByEmail == existing().createdByEmail &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            existing().createdByUid == request.auth.uid &&
+            existing().status in ['pending_approval', 'revision_requested'] &&
+            incoming().status == 'pending_approval' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['formData', 'region', 'quotationNumber', 'sequenceNumber', 'status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isAdmin();
+      allow list, create, update, delete: if false;
+    }
+  }
+}
