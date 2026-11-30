@@ -59,6 +59,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
   onRefresh,
   isRefreshing,
   onSelectHospital,
+  onOpenImportModal,
   onOpenExportModal,
   onNavigateToView,
   onOpenAnalyticsTab,
@@ -2095,12 +2096,23 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
             <span className="text-[11px]">
               เกณฑ์ &gt;90% ต้องเตรียมงบสำรอง
             </span>
-            <button 
-              onClick={onOpenExportModal}
-              className="text-teal-700 hover:text-teal-800 font-semibold underline text-xs"
-            >
-              ส่งออก Data Sheet
-            </button>
+            <div className="flex items-center gap-3">
+              {currentRole.canImport && onOpenImportModal && (
+                <button
+                  type="button"
+                  onClick={onOpenImportModal}
+                  className="text-emerald-700 hover:text-emerald-800 font-semibold underline text-xs cursor-pointer"
+                >
+                  นำเข้า Excel (.xlsx)
+                </button>
+              )}
+              <button 
+                onClick={onOpenExportModal}
+                className="text-teal-700 hover:text-teal-800 font-semibold underline text-xs cursor-pointer"
+              >
+                ส่งออก Data Sheet
+              </button>
+            </div>
           </div>
         </div>
       </div>

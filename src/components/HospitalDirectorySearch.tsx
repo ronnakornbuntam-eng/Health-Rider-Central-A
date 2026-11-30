@@ -27,7 +27,8 @@ import {
   LayoutGrid,
   Landmark,
   ShieldCheck as ShieldIcon,
-  Wallet
+  Wallet,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { HospitalContract, RoleConfig, formatTableHospitalName } from '../data/contractsData';
 
@@ -40,6 +41,8 @@ interface HospitalDirectorySearchProps {
   onAddNewHospital: () => void;
   onEditHospital: (hospital: HospitalContract) => void;
   onNavigateToFinance?: () => void;
+  onOpenImportModal?: () => void;
+  onOpenExportModal?: () => void;
 }
 
 export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = ({
@@ -49,6 +52,8 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
   onAddNewHospital,
   onEditHospital,
   onNavigateToFinance,
+  onOpenImportModal,
+  onOpenExportModal,
 }) => {
   // Search and Filter states
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -335,9 +340,31 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
             </button>
           )}
 
+          {currentRole.canImport && onOpenImportModal && (
+            <button
+              type="button"
+              onClick={onOpenImportModal}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 rounded-lg text-xs font-semibold shadow-2xs transition-all shrink-0 whitespace-nowrap cursor-pointer"
+            >
+              <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
+              <span>นำเข้า Excel</span>
+            </button>
+          )}
+
+          {currentRole.canExport && onOpenExportModal && (
+            <button
+              type="button"
+              onClick={onOpenExportModal}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-lg text-xs font-semibold shadow-2xs transition-all shrink-0 whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-4 h-4 text-slate-600" />
+              <span>ส่งออก Excel</span>
+            </button>
+          )}
+
           <button
             onClick={onAddNewHospital}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded-lg text-xs font-semibold shadow-xs transition-all active:scale-95 shrink-0"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded-lg text-xs font-semibold shadow-xs transition-all active:scale-95 shrink-0 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             <span>เพิ่มโรงพยาบาล</span>

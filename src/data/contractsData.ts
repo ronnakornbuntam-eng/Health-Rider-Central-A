@@ -114,7 +114,8 @@ export interface AuditLogEntry {
     | 'อัปเดตหนังสือค้ำประกัน BG'
     | 'แจ้งขอเอกสารจากส่วนกลาง'
     | 'ลงนามและจัดส่งเอกสาร'
-    | 'ชำระอากรแสตมป์ & แนบ อ.ส.9';
+    | 'ชำระอากรแสตมป์ & แนบ อ.ส.9'
+    | 'นำเข้าข้อมูลจาก Excel';
   changesSummary: string;
   details?: Record<string, { oldVal: any; newVal: any }>;
 }
@@ -258,6 +259,7 @@ export interface HospitalContract {
   contractNumber: string; // เลขที่สัญญา
   name: string; // ชื่อโรงพยาบาล
   hospitalType: 'รพ.ศูนย์ (A)' | 'รพ.ทั่วไป (S/M1)' | 'รพ.ชุมชน (M2/F)' | 'รพ.สต. เครือข่าย';
+  healthDistrict?: string; // เขตโรงพยาบาล / เขตสุขภาพ (เช่น เขต 1-13)
   contractCategory: string; // ประเภทสัญญา เช่น สัญญาจ้าง / ใบสั่งจ้าง / อื่น ๆ
   contractBillingType?: 'annual_budget' | 'monthly_billing'; // สัญญารายปี/มีวงเงิน vs สัญญารายเดือน
   fiscalYear?: '2569' | '2570'; // ปีงบประมาณ (2569: ต.ค.68-ก.ย.69, 2570: ต.ค.69-ก.ย.70)

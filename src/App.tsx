@@ -306,13 +306,46 @@ export default function App() {
     }
   };
 
-  const handleImportHospitals = (newHospitals: HospitalContract[]) => {
+  const handleImportHospitals = (importedHospitals: HospitalContract[]) => {
     if (!currentRole.canImport) {
       triggerToast('เฉพาะ Admin ส่วนกลางเท่านั้นที่ Import Excel ได้');
       return;
     }
-    setHospitals((prev) => [...newHospitals, ...prev]);
-    triggerToast(`นำเข้าข้อมูล ${newHospitals.length} แห่งสำเร็จ`);
+
+    const byId = new Map<string, number>();
+    const byHcode = new Map<string, number>();
+    const byCusCode = new Map<string, number>();
+    const nextList = [...hospitals];
+
+    nextList.forEach((h, idx) => {
+      byId.set(h.id, idx);
+      if (h.hcode) byHcode.set(h.hcode.trim().toLowerCase(), idx);
+      if (h.cusCode) byCusCode.set(h.cusCode.trim().toLowerCase(), idx);
+    });
+
+    let updatedCount = 0;
+    let addedCount = 0;
+    const newOnes: HospitalContract[] = [];
+
+    importedHospitals.forEach((item) => {
+      const existingIdx =
+        byId.get(item.id) ??
+        (item.hcode ? byHcode.get(item.hcode.trim().toLowerCase()) : undefined) ??
+        (item.cusCode ? byCusCode.get(item.cusCode.trim().toLowerCase()) : undefined);
+
+      if (existingIdx !== undefined && existingIdx >= 0) {
+        nextList[existingIdx] = item;
+        updatedCount++;
+      } else {
+        newOnes.push(item);
+        addedCount++;
+      }
+    });
+
+    setHospitals([...newOnes, ...nextList]);
+    triggerToast(
+      `นำเข้า Excel สำเร็จ (เพิ่มใหม่ ${addedCount} แห่ง · อัปเดต ${updatedCount} แห่ง)`
+    );
   };
 
   const handleRoleChange = (newRole: RoleConfig) => {
@@ -857,6 +890,8 @@ export default function App() {
                 onAddNewHospital={handleOpenAddHospital}
                 onEditHospital={handleOpenEditHospital}
                 onNavigateToFinance={() => setCurrentView('finance')}
+                onOpenImportModal={handleOpenImportModal}
+                onOpenExportModal={handleOpenExportModal}
               />
             )}
 
