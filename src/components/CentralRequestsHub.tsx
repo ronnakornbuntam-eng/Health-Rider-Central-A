@@ -1001,7 +1001,7 @@ export const CentralRequestsHub: React.FC<CentralRequestsHubProps> = ({
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <span className="text-sm font-bold text-slate-900 leading-snug">
+                          <span className="text-sm font-bold text-slate-900 leading-relaxed">
                             {group.hospitalName}
                           </span>
                           <span

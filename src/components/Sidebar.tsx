@@ -209,7 +209,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className="h-7 w-auto object-contain shrink-0"
               />
               <div className="h-5 w-px bg-emerald-200/25 shrink-0" />
-              <span className="font-semibold text-emerald-100 text-xs tracking-tight truncate">
+              <span className="font-semibold text-emerald-100 text-xs truncate">
                 Health Rider
               </span>
             </div>
@@ -437,10 +437,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 )}
               </div>
               <div className="min-w-0 flex-1">
-                <p className="text-xs font-bold text-slate-900 truncate leading-tight">
+                <p className="text-xs font-bold text-slate-900 truncate leading-relaxed">
                   {userEmail}
                 </p>
-                <p className="text-[11px] text-teal-700 font-semibold truncate leading-tight mt-0.5">
+                <p className="text-[11px] text-teal-700 font-semibold truncate leading-relaxed mt-0.5">
                   {currentRole.badge}
                 </p>
               </div>

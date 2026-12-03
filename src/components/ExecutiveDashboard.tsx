@@ -35,8 +35,8 @@ interface ExecutiveDashboardProps {
   onOpenDispatchAlert?: (hospital: HospitalContract, alertType: string) => void;
   onNavigateToView: (view: ViewType) => void;
   onOpenAnalyticsTab?: (tab: 'fiscal' | 'procurement' | 'service_status') => void;
-  selectedFiscalYear?: '2569' | '2570';
-  onFiscalYearChange?: (fy: '2569' | '2570') => void;
+  selectedFiscalYear?: '2570';
+  onFiscalYearChange?: (fy: '2570') => void;
   onOpenAddHospital?: () => void;
   onEditHospital?: (hospital: HospitalContract) => void;
   pendingReviewsCount?: number;
@@ -64,16 +64,9 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
   onNavigateToView,
   onOpenAnalyticsTab,
   selectedFiscalYear: controlledFiscalYear,
-  onFiscalYearChange,
   onEditHospital,
 }) => {
-  // Filters state (Fiscal year is NEVER merged — always 2569 OR 2570)
-  const [internalFiscalYear, setInternalFiscalYear] = useState<'2569' | '2570'>('2569');
-  const selectedFiscalYear = controlledFiscalYear ?? internalFiscalYear;
-  const setSelectedFiscalYear = (fy: '2569' | '2570') => {
-    if (onFiscalYearChange) onFiscalYearChange(fy);
-    else setInternalFiscalYear(fy);
-  };
+  const selectedFiscalYear: '2570' = controlledFiscalYear ?? '2570';
 
   const [selectedRegion, setSelectedRegion] = useState<string>('all');
   const [selectedDocKind, setSelectedDocKind] = useState<'all' | 'contract' | 'po' | 'memo'>('all');
@@ -124,26 +117,23 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
     setCurrentPage(1);
   };
 
-  // Total hospitals in the selected fiscal year & role (never combined across years)
+  // Total hospitals scoped by role (FY 2570)
   const yearRoleScopedCount = useMemo(() => {
     return hospitals.filter((h) => {
       if (currentRole.allowedRegions && !currentRole.allowedRegions.includes(h.region)) {
         return false;
       }
-      const fy = h.fiscalYear || (h.contractStartDate >= '2026-10-01' ? '2570' : '2569');
-      return fy === selectedFiscalYear;
+      return true;
     }).length;
-  }, [hospitals, currentRole, selectedFiscalYear]);
+  }, [hospitals, currentRole]);
 
-  // Filtered hospitals (strictly within selectedFiscalYear)
+  // Filtered hospitals
   const filteredHospitals = useMemo(() => {
     return hospitals.filter((h) => {
       // Role-based filtering if role has restrictions (e.g. AM ภาคเหนือ)
       if (currentRole.allowedRegions && !currentRole.allowedRegions.includes(h.region)) {
         return false;
       }
-      const fy = h.fiscalYear || (h.contractStartDate >= '2026-10-01' ? '2570' : '2569');
-      if (fy !== selectedFiscalYear) return false;
       if (selectedRegion !== 'all' && h.region !== selectedRegion) return false;
       if (selectedDocKind !== 'all') {
         const kind = h.procurementDocKind || 'contract';
@@ -614,25 +604,9 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
         </div>
       </div>
 
-      {/* 2. Global Multi-Filter Bar (Strictly separated by Fiscal Year — never merged) */}
-      <div className="bg-white p-3.5 rounded-lg border border-slate-200 shadow-2xs space-y-2.5">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 text-xs">
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-              ปีงบประมาณ (แยกข้อมูลรายปี)
-            </label>
-            <select
-              value={selectedFiscalYear}
-              onChange={(e) => {
-                setSelectedFiscalYear(e.target.value as '2569' | '2570');
-                setCurrentPage(1);
-              }}
-              className="w-full bg-teal-50/60 hover:bg-teal-50 border border-teal-300 font-semibold text-slate-900 rounded-md px-2.5 py-1.5 focus:outline-teal-600 focus:bg-white transition-colors"
-            >
-              <option value="2569">ปีงบประมาณ 2569</option>
-              <option value="2570">ปีงบประมาณ 2570</option>
-            </select>
-          </div>
+      {/* 2. Global Multi-Filter Bar (FY 2570) */}
+      <div className="bg-gradient-to-b from-teal-50/35 to-white p-3.5 rounded-lg border border-slate-200 border-t-2 border-t-teal-600 shadow-2xs space-y-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
 
           <div>
             <label className="block text-[11px] font-semibold text-slate-500 mb-1">
@@ -783,10 +757,12 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
       {/* 3. Seven KPI Cards Row (Computed from filtered hospitals) */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3">
         {/* 1. รพ. ในระบบ */}
-        <div className="bg-white p-3 rounded-lg border border-slate-200 shadow-2xs hover:border-slate-300 transition-all">
-          <div className="flex items-center justify-between text-slate-500 text-xs mb-1">
-            <span className="font-medium text-[11px]">รพ. ในระบบ</span>
-            <Building2 className="w-3.5 h-3.5 text-teal-600" />
+        <div className="bg-gradient-to-b from-teal-50/45 to-white p-3 rounded-lg border border-slate-200 border-t-2 border-t-teal-600 shadow-2xs hover:border-teal-300 transition-all">
+          <div className="flex items-center justify-between text-slate-600 text-xs mb-1">
+            <span className="font-semibold text-[11px] text-teal-900">รพ. ในระบบ</span>
+            <span className="w-6 h-6 rounded-md bg-teal-100/80 text-teal-700 flex items-center justify-center shrink-0">
+              <Building2 className="w-3.5 h-3.5" />
+            </span>
           </div>
           <div className="text-2xl font-bold text-slate-900 tabular-nums">
             {dashboardStats.totalCount.toLocaleString()}
@@ -797,23 +773,25 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
         </div>
 
         {/* 2. สัญญา ACTIVE */}
-        <div className="bg-white p-3 rounded-lg border border-slate-200 shadow-2xs hover:border-slate-300 transition-all">
-          <div className="flex items-center justify-between text-slate-500 text-xs mb-1">
-            <span className="font-medium text-[11px]">สัญญา ACTIVE</span>
-            <ShieldCheck className="w-3.5 h-3.5 text-sky-600" />
+        <div className="bg-gradient-to-b from-sky-50/45 to-white p-3 rounded-lg border border-slate-200 border-t-2 border-t-sky-600 shadow-2xs hover:border-sky-300 transition-all">
+          <div className="flex items-center justify-between text-slate-600 text-xs mb-1">
+            <span className="font-semibold text-[11px] text-sky-900">สัญญา ACTIVE</span>
+            <span className="w-6 h-6 rounded-md bg-sky-100/80 text-sky-700 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-3.5 h-3.5" />
+            </span>
           </div>
           <div className="text-2xl font-bold text-slate-900 tabular-nums">
             {dashboardStats.activeContractCount.toLocaleString()}
           </div>
-          <p className="text-[11px] text-slate-500 font-medium mt-1 tabular-nums">
+          <p className="text-[11px] text-sky-700 font-medium mt-1 tabular-nums">
             วงเงิน {(dashboardStats.totalBudget / 1_000_000).toFixed(1)}M บาท
           </p>
         </div>
 
         {/* 3. ใกล้หมดอายุ */}
-        <div className="bg-white p-3 rounded-lg border border-rose-200/80 shadow-2xs hover:border-rose-300 transition-all">
+        <div className="bg-gradient-to-b from-rose-50/45 to-white p-3 rounded-lg border border-rose-200/80 border-t-2 border-t-rose-500 shadow-2xs hover:border-rose-300 transition-all">
           <div className="flex items-center justify-between text-slate-500 text-xs mb-1">
-            <span className="font-medium text-[11px] text-rose-700">ใกล้หมดอายุ</span>
+            <span className="font-semibold text-[11px] text-rose-800">ใกล้หมดอายุ</span>
             <span className="text-rose-700 text-[10px] font-bold">
               &lt;60 วัน
             </span>
@@ -821,29 +799,31 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
           <div className="text-2xl font-bold text-rose-600 tabular-nums">
             {dashboardStats.expiring60Count} <span className="text-xs font-normal text-slate-500">สัญญา</span>
           </div>
-          <p className="text-[11px] text-rose-600 font-medium mt-1">
+          <p className="text-[11px] text-rose-700 font-medium mt-1">
             เตรียมต่อสัญญาใหม่
           </p>
         </div>
 
         {/* 4. เกิน 100% */}
-        <div className="bg-white p-3 rounded-lg border border-red-200/80 shadow-2xs hover:border-red-300 transition-all">
+        <div className="bg-gradient-to-b from-red-50/45 to-white p-3 rounded-lg border border-red-200/80 border-t-2 border-t-red-600 shadow-2xs hover:border-red-300 transition-all">
           <div className="flex items-center justify-between text-slate-500 text-xs mb-1">
-            <span className="font-medium text-[11px] text-red-700">เกิน 100%</span>
-            <AlertTriangle className="w-3.5 h-3.5 text-red-500" />
+            <span className="font-semibold text-[11px] text-red-800">เกิน 100%</span>
+            <span className="w-6 h-6 rounded-md bg-red-100/80 text-red-600 flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-3.5 h-3.5" />
+            </span>
           </div>
           <div className="text-2xl font-bold text-red-600 tabular-nums">
             {dashboardStats.overCount} <span className="text-xs font-normal text-slate-500">รพ.</span>
           </div>
-          <p className="text-[11px] text-red-600 font-medium mt-1 tabular-nums">
+          <p className="text-[11px] text-red-700 font-medium mt-1 tabular-nums">
             เกิน {(dashboardStats.overAmount / 1_000_000).toFixed(2)}M บาท
           </p>
         </div>
 
         {/* 5. ใกล้เต็ม (80-99%) */}
-        <div className="bg-white p-3 rounded-lg border border-amber-200/80 shadow-2xs hover:border-amber-300 transition-all">
+        <div className="bg-gradient-to-b from-amber-50/45 to-white p-3 rounded-lg border border-amber-200/80 border-t-2 border-t-amber-500 shadow-2xs hover:border-amber-300 transition-all">
           <div className="flex items-center justify-between text-slate-500 text-xs mb-1">
-            <span className="font-medium text-[11px] text-slate-700">ใกล้เต็ม (80-99%)</span>
+            <span className="font-semibold text-[11px] text-amber-900">ใกล้เต็ม (80-99%)</span>
             <span className="text-amber-700 text-[10px] font-bold">
               เฝ้าระวัง
             </span>
@@ -851,21 +831,23 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
           <div className="text-2xl font-bold text-slate-900 tabular-nums">
             {dashboardStats.warningCount} <span className="text-xs font-normal text-slate-500">แห่ง</span>
           </div>
-          <p className="text-[11px] text-blue-600 font-medium mt-1">
+          <p className="text-[11px] text-amber-700 font-medium mt-1">
             วิเคราะห์ Burn Rate
           </p>
         </div>
 
         {/* 6. ยอดใช้จ่ายสะสม */}
-        <div className="bg-white p-3 rounded-lg border border-slate-200 shadow-2xs hover:border-slate-300 transition-all">
-          <div className="flex items-center justify-between text-slate-500 text-xs mb-1">
-            <span className="font-medium text-[11px]">เบิกจ่ายสะสม</span>
-            <Receipt className="w-3.5 h-3.5 text-slate-500" />
+        <div className="bg-gradient-to-b from-emerald-50/45 to-white p-3 rounded-lg border border-slate-200 border-t-2 border-t-emerald-600 shadow-2xs hover:border-emerald-300 transition-all">
+          <div className="flex items-center justify-between text-slate-600 text-xs mb-1">
+            <span className="font-semibold text-[11px] text-emerald-900">เบิกจ่ายสะสม</span>
+            <span className="w-6 h-6 rounded-md bg-emerald-100/80 text-emerald-700 flex items-center justify-center shrink-0">
+              <Receipt className="w-3.5 h-3.5" />
+            </span>
           </div>
           <div className="text-2xl font-bold text-slate-900 tabular-nums">
             {(dashboardStats.totalSpent / 1_000_000).toFixed(1)}M
           </div>
-          <p className="text-[11px] text-teal-600 font-medium mt-1 flex items-center gap-0.5 tabular-nums">
+          <p className="text-[11px] text-emerald-700 font-medium mt-1 flex items-center gap-0.5 tabular-nums">
             <TrendingUp className="w-3 h-3" />
             {dashboardStats.totalBudget > 0
               ? `${Math.round((dashboardStats.totalSpent / dashboardStats.totalBudget) * 100)}% ของวงเงิน`
@@ -874,10 +856,12 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
         </div>
 
         {/* 7. กลุ่มเฝ้าระวังสูง */}
-        <div className="bg-white p-3 rounded-lg border border-red-200/90 shadow-2xs hover:border-red-300 transition-all">
+        <div className="bg-gradient-to-b from-rose-50/50 to-white p-3 rounded-lg border border-red-200/90 border-t-2 border-t-rose-600 shadow-2xs hover:border-red-300 transition-all">
           <div className="flex items-center justify-between text-slate-500 text-xs mb-1">
-            <span className="font-medium text-[11px] text-red-700">กลุ่มเสี่ยงสูง</span>
-            <Flame className="w-3.5 h-3.5 text-red-500" />
+            <span className="font-semibold text-[11px] text-red-800">กลุ่มเสี่ยงสูง</span>
+            <span className="w-6 h-6 rounded-md bg-rose-100/80 text-rose-600 flex items-center justify-center shrink-0">
+              <Flame className="w-3.5 h-3.5" />
+            </span>
           </div>
           <div className="text-2xl font-bold text-red-700 tabular-nums">
             {dashboardStats.highRiskCount} <span className="text-xs font-normal text-slate-500">แห่ง</span>
@@ -893,9 +877,11 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
         {/* Left (5 cols): Interactive Donut / Pie Chart */}
         <div className="lg:col-span-5 bg-white p-4 rounded-lg border border-slate-200 shadow-2xs flex flex-col justify-between">
           <div className="space-y-4">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2">
-                <PieChartIcon className="w-4 h-4 text-teal-700 shrink-0" />
+            <div className="flex items-center justify-between gap-2 flex-wrap pb-3 border-b border-teal-100/80">
+              <div className="flex items-center gap-2.5">
+                <span className="w-7 h-7 rounded-lg bg-teal-50 text-teal-700 border border-teal-100 flex items-center justify-center shrink-0">
+                  <PieChartIcon className="w-4 h-4" />
+                </span>
                 <h2 className="text-sm font-bold text-slate-900">
                   สัดส่วนพอร์ตสัญญา
                 </h2>
@@ -910,7 +896,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                   }}
                   className={`px-2 py-1 rounded font-semibold transition-colors whitespace-nowrap ${
                     donutMode === 'budget'
-                      ? 'bg-white text-slate-900 shadow-2xs'
+                      ? 'bg-teal-700 text-white shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -924,7 +910,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                   }}
                   className={`px-2 py-1 rounded font-semibold transition-colors whitespace-nowrap ${
                     donutMode === 'type'
-                      ? 'bg-white text-slate-900 shadow-2xs'
+                      ? 'bg-teal-700 text-white shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -938,7 +924,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                   }}
                   className={`px-2 py-1 rounded font-semibold transition-colors whitespace-nowrap ${
                     donutMode === 'expiry'
-                      ? 'bg-white text-slate-900 shadow-2xs'
+                      ? 'bg-teal-700 text-white shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -1055,9 +1041,11 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
         {/* Right (7 cols): Interactive Regional Bar Chart */}
         <div className="lg:col-span-7 bg-white p-4 rounded-lg border border-slate-200 shadow-2xs flex flex-col justify-between">
           <div className="space-y-4">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2">
-                <BarChart3 className="w-4 h-4 text-teal-700 shrink-0" />
+            <div className="flex items-center justify-between gap-2 flex-wrap pb-3 border-b border-teal-100/80">
+              <div className="flex items-center gap-2.5">
+                <span className="w-7 h-7 rounded-lg bg-teal-50 text-teal-700 border border-teal-100 flex items-center justify-center shrink-0">
+                  <BarChart3 className="w-4 h-4" />
+                </span>
                 <h2 className="text-sm font-bold text-slate-900">
                   แผนภูมิเปรียบเทียบรายภูมิภาค
                 </h2>
@@ -1070,7 +1058,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                     onClick={() => setBarMode('budget')}
                     className={`px-2.5 py-1 rounded font-semibold transition-colors whitespace-nowrap ${
                       barMode === 'budget'
-                        ? 'bg-white text-slate-900 shadow-2xs'
+                        ? 'bg-teal-700 text-white shadow-2xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
@@ -1081,7 +1069,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                     onClick={() => setBarMode('count')}
                     className={`px-2.5 py-1 rounded font-semibold transition-colors whitespace-nowrap ${
                       barMode === 'count'
-                        ? 'bg-white text-slate-900 shadow-2xs'
+                        ? 'bg-teal-700 text-white shadow-2xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
@@ -1283,37 +1271,18 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
       {/* 4.5 Embedded Visual Dashboards: (A) Selected Fiscal Year + Linked Billing, (B) PO & Memo, (C) Active vs Cancelled Hospitals */}
       <div className="space-y-5">
         {/* (A) Dashboard มูลค่าสัญญาเฉพาะปีงบที่เลือก (เชื่อมการวางบิล) */}
-        <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-2xs space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <CalendarRange className="w-4 h-4 text-teal-700 shrink-0" />
-              <h2 className="text-sm font-bold text-slate-900">
+        <div className="bg-white p-4 rounded-lg border border-teal-200/80 border-t-2 border-t-teal-600 shadow-2xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-teal-100/80">
+            <div className="flex items-center gap-2.5">
+              <span className="w-7 h-7 rounded-lg bg-teal-700 text-white flex items-center justify-center shrink-0">
+                <CalendarRange className="w-4 h-4" />
+              </span>
+              <h2 className="text-sm font-bold text-teal-950">
                 แดชบอร์ดมูลค่าสัญญา ปีงบประมาณ {selectedFiscalYear} (เชื่อมยอดใช้ไปจากการวางบิล)
               </h2>
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
-              <div className="flex items-center p-0.5 bg-slate-100 rounded-md border border-slate-200 text-[11px]">
-                {(['2569', '2570'] as const).map((fy) => (
-                  <button
-                    key={fy}
-                    type="button"
-                    onClick={() => {
-                      setSelectedFiscalYear(fy);
-                      setHoveredFySlice(null);
-                      setCurrentPage(1);
-                    }}
-                    className={`px-2.5 py-1 rounded font-semibold whitespace-nowrap ${
-                      selectedFiscalYear === fy
-                        ? 'bg-teal-700 text-white shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    ปีงบ {fy}
-                  </button>
-                ))}
-              </div>
-
               <div className="flex items-center p-0.5 bg-slate-100 rounded-md border border-slate-200 text-[11px]">
                 <button
                   type="button"
@@ -1321,9 +1290,9 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                     setFiscalChartMode('contract_vs_billed');
                     setHoveredFySlice(null);
                   }}
-                  className={`px-2.5 py-1 rounded font-semibold whitespace-nowrap ${
+                  className={`px-2.5 py-1 rounded font-semibold whitespace-nowrap transition-colors ${
                     fiscalChartMode === 'contract_vs_billed'
-                      ? 'bg-white text-slate-900 shadow-2xs'
+                      ? 'bg-teal-700 text-white shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -1335,9 +1304,9 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                     setFiscalChartMode('billing_source');
                     setHoveredFySlice(null);
                   }}
-                  className={`px-2.5 py-1 rounded font-semibold whitespace-nowrap ${
+                  className={`px-2.5 py-1 rounded font-semibold whitespace-nowrap transition-colors ${
                     fiscalChartMode === 'billing_source'
-                      ? 'bg-white text-slate-900 shadow-2xs'
+                      ? 'bg-teal-700 text-white shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -1441,7 +1410,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                         ? `${((dashboardStats.fyBilledAmount / dashboardStats.fyContractValue) * 100).toFixed(1)}%`
                         : '0%'}
                     </span>
-                    <span>{dashboardStats.totalTripsCount.toLocaleString()} เที่ยว</span>
+                    <span>{dashboardStats.totalTripsCount.toLocaleString()} Transaction</span>
                   </div>
                 </div>
 
@@ -1573,10 +1542,12 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
         {/* (B) & (C) Side-by-Side Visual Dashboards: PO & Memo (Left) + Active & Cancelled Hospitals (Right) */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* (B) Left (6 cols): Dashboard ใบสั่งจ้าง (PO) & บันทึกข้อความ */}
-          <div className="lg:col-span-6 bg-white p-4 rounded-lg border border-slate-200 shadow-2xs flex flex-col justify-between space-y-4">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2">
-                <FileText className="w-4 h-4 text-sky-700 shrink-0" />
+          <div className="lg:col-span-6 bg-white p-4 rounded-lg border border-sky-200/80 border-t-2 border-t-sky-600 shadow-2xs flex flex-col justify-between space-y-4">
+            <div className="flex items-center justify-between gap-2 flex-wrap pb-3 border-b border-sky-100/80">
+              <div className="flex items-center gap-2.5">
+                <span className="w-7 h-7 rounded-lg bg-sky-700 text-white flex items-center justify-center shrink-0">
+                  <FileText className="w-4 h-4" />
+                </span>
                 <h2 className="text-sm font-bold text-slate-900">
                   แดชบอร์ดใบสั่งจ้าง (PO) &amp; บันทึกข้อความ
                 </h2>
@@ -1589,10 +1560,10 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                     setProcWidgetMode('kind');
                     setHoveredProcSlice(null);
                   }}
-                  className={`px-2 py-0.5 rounded font-semibold ${
+                  className={`px-2 py-0.5 rounded font-semibold transition-colors ${
                     procWidgetMode === 'kind'
-                      ? 'bg-white text-slate-900 shadow-2xs'
-                      : 'text-slate-600'
+                      ? 'bg-sky-700 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   ประเภทเอกสาร
@@ -1603,10 +1574,10 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                     setProcWidgetMode('po_status');
                     setHoveredProcSlice(null);
                   }}
-                  className={`px-2 py-0.5 rounded font-semibold ${
+                  className={`px-2 py-0.5 rounded font-semibold transition-colors ${
                     procWidgetMode === 'po_status'
-                      ? 'bg-white text-slate-900 shadow-2xs'
-                      : 'text-slate-600'
+                      ? 'bg-sky-700 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   สถานะ PO
@@ -1757,11 +1728,13 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
           </div>
 
           {/* (C) Right (6 cols): Dashboard จำนวน รพ. ที่ใช้งาน & ยกเลิกบริการ */}
-          <div className="lg:col-span-6 bg-white p-4 rounded-lg border border-slate-200 shadow-2xs flex flex-col justify-between space-y-4">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2">
-                <Building2 className="w-4 h-4 text-emerald-700 shrink-0" />
-                <h2 className="text-sm font-bold text-slate-900">
+          <div className="lg:col-span-6 bg-white p-4 rounded-lg border border-emerald-200/80 border-t-2 border-t-emerald-600 shadow-2xs flex flex-col justify-between space-y-4">
+            <div className="flex items-center justify-between gap-2 flex-wrap pb-3 border-b border-emerald-100/80">
+              <div className="flex items-center gap-2.5">
+                <span className="w-7 h-7 rounded-lg bg-emerald-700 text-white flex items-center justify-center shrink-0">
+                  <Building2 className="w-4 h-4" />
+                </span>
+                <h2 className="text-sm font-bold text-emerald-950">
                   แดชบอร์ดจำนวน รพ. ที่ใช้งาน &amp; ยกเลิกบริการ
                 </h2>
               </div>
@@ -1773,10 +1746,10 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                     setSvcWidgetMode('status');
                     setHoveredSvcSlice(null);
                   }}
-                  className={`px-2 py-0.5 rounded font-semibold ${
+                  className={`px-2 py-0.5 rounded font-semibold transition-colors ${
                     svcWidgetMode === 'status'
-                      ? 'bg-white text-slate-900 shadow-2xs'
-                      : 'text-slate-600'
+                      ? 'bg-emerald-700 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   ใช้งาน vs ยกเลิก
@@ -1787,10 +1760,10 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                     setSvcWidgetMode('reason');
                     setHoveredSvcSlice(null);
                   }}
-                  className={`px-2 py-0.5 rounded font-semibold ${
+                  className={`px-2 py-0.5 rounded font-semibold transition-colors ${
                     svcWidgetMode === 'reason'
-                      ? 'bg-white text-slate-900 shadow-2xs'
-                      : 'text-slate-600'
+                      ? 'bg-emerald-700 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   สาเหตุยกเลิก
@@ -1945,13 +1918,18 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
       {/* 5. Mid Section: Regional Matrix */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Full Width Regional Matrix (12 cols) */}
-        <div className="lg:col-span-12 bg-white p-4 rounded-lg border border-slate-200 shadow-2xs flex flex-col justify-between">
+        <div className="lg:col-span-12 bg-white p-4 rounded-lg border border-slate-200 border-t-2 border-t-teal-600 shadow-2xs flex flex-col justify-between">
           <div>
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="font-bold text-slate-900 text-sm">
-                สถานะวงเงินรายภูมิภาค
-              </h3>
-              <span className="text-xs text-slate-500 font-medium">
+            <div className="flex items-center justify-between mb-3 pb-2.5 border-b border-teal-100/80">
+              <div className="flex items-center gap-2.5">
+                <span className="w-7 h-7 rounded-lg bg-teal-50 text-teal-700 border border-teal-100 flex items-center justify-center shrink-0">
+                  <TrendingUp className="w-4 h-4" />
+                </span>
+                <h3 className="font-bold text-teal-950 text-sm">
+                  สถานะวงเงินรายภูมิภาค
+                </h3>
+              </div>
+              <span className="text-xs text-slate-500 font-medium tabular-nums">
                 {dashboardStats.regionRows.filter((r) => r.hospitalsCount > 0).length} ภูมิภาค
               </span>
             </div>
@@ -2020,14 +1998,14 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
             {/* Regional Table */}
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
-                <thead className="text-[11px] text-slate-500 uppercase border-b border-slate-200">
+                <thead className="bg-teal-50/55 text-[11px] text-teal-950 border-b border-teal-200/70">
                   <tr>
-                    <th className="py-2 font-semibold">ภูมิภาค</th>
-                    <th className="py-2 text-center font-semibold">รพ.</th>
-                    <th className="py-2 text-center font-semibold">สัญญา</th>
-                    <th className="py-2 font-semibold pl-2">อัตราการใช้วงเงิน</th>
-                    <th className="py-2 text-center font-semibold">เกินวงเงิน</th>
-                    <th className="py-2 text-center font-semibold">ใกล้หมดอายุ</th>
+                    <th className="py-2.5 px-2 font-semibold">ภูมิภาค</th>
+                    <th className="py-2.5 text-center font-semibold">รพ.</th>
+                    <th className="py-2.5 text-center font-semibold">สัญญา</th>
+                    <th className="py-2.5 font-semibold pl-2">อัตราการใช้วงเงิน</th>
+                    <th className="py-2.5 text-center font-semibold">เกินวงเงิน</th>
+                    <th className="py-2.5 text-center font-semibold">ใกล้หมดอายุ</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -2042,9 +2020,8 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                         selectedRegion === reg.region ? 'bg-teal-50/70' : ''
                       }`}
                     >
-                      <td className="py-2.5 font-medium text-slate-800 flex items-center gap-1.5">
-                        <span className={`w-2 h-2 rounded-full ${reg.isHighest ? 'bg-rose-500' : 'bg-teal-600'}`}></span>
-                        <span>{reg.region}</span>
+                      <td className={`py-2.5 px-2 font-medium ${reg.isHighest ? 'text-rose-700 font-semibold' : 'text-slate-800'}`}>
+                        {reg.region}
                       </td>
                       <td className="py-2.5 text-center text-slate-600 tabular-nums">
                         {reg.hospitalsCount}
@@ -2118,11 +2095,16 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
       </div>
 
       {/* 6. Bottom Section: High-Priority Hospital Watchlist */}
-      <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-2xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <h3 className="font-bold text-slate-900 text-sm">
-            โรงพยาบาลกลุ่มเฝ้าระวัง
-          </h3>
+      <div className="bg-white p-4 rounded-lg border border-slate-200 border-t-2 border-t-amber-500 shadow-2xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+          <div className="flex items-center gap-2.5">
+            <span className="w-7 h-7 rounded-lg bg-amber-50 text-amber-700 border border-amber-200/80 flex items-center justify-center shrink-0">
+              <AlertTriangle className="w-4 h-4" />
+            </span>
+            <h3 className="font-bold text-slate-900 text-sm">
+              โรงพยาบาลกลุ่มเฝ้าระวัง
+            </h3>
+          </div>
 
           {/* Search Box & Segmented Filter Tabs */}
           <div className="flex items-center gap-2 flex-wrap">
@@ -2148,7 +2130,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                 }}
                 className={`px-2.5 py-1 rounded text-[11px] font-medium transition-all ${
                   watchlistFilter === 'all'
-                    ? 'bg-white text-slate-900 font-bold shadow-2xs'
+                    ? 'bg-teal-700 text-white font-bold shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -2161,7 +2143,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                 }}
                 className={`px-2.5 py-1 rounded text-[11px] font-medium transition-all ${
                   watchlistFilter === 'over'
-                    ? 'bg-white text-slate-900 font-bold shadow-2xs'
+                    ? 'bg-rose-600 text-white font-bold shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -2174,7 +2156,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                 }}
                 className={`px-2.5 py-1 rounded text-[11px] font-medium transition-all ${
                   watchlistFilter === 'expiring'
-                    ? 'bg-white text-slate-900 font-bold shadow-2xs'
+                    ? 'bg-amber-600 text-white font-bold shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -2187,7 +2169,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                 }}
                 className={`px-2.5 py-1 rounded text-[11px] font-medium transition-all ${
                   watchlistFilter === 'pending_doc'
-                    ? 'bg-white text-slate-900 font-bold shadow-2xs'
+                    ? 'bg-teal-700 text-white font-bold shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -2200,7 +2182,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
         {/* Watchlist Table */}
         <div className="overflow-x-auto border border-slate-200 rounded-lg">
           <table className="w-full text-xs text-left">
-            <thead className="bg-slate-50 text-[11px] text-slate-500 uppercase border-b border-slate-200">
+            <thead className="bg-teal-50/55 text-[11px] text-teal-950 border-b border-teal-200/70">
               <tr>
                 <th className="py-2.5 px-3 font-semibold">รพ. / เลขสัญญา</th>
                 <th className="py-2.5 px-3 font-semibold">ภูมิภาค &amp; ประเภท</th>
@@ -2386,7 +2368,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                 onClick={() => setCurrentPage(idx + 1)}
                 className={`w-7 h-7 text-xs rounded border transition-colors ${
                   currentPage === idx + 1
-                    ? 'bg-slate-900 text-white font-bold border-slate-900'
+                    ? 'bg-teal-700 text-white font-bold border-teal-700'
                     : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                 }`}
               >

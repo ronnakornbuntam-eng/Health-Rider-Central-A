@@ -487,7 +487,7 @@ export const PendingReviewsModal: React.FC<PendingReviewsModalProps> = ({
 
                 {/* Attached files in this proposal */}
                 <div className="space-y-2">
-                  <h5 className="font-bold text-xs uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                  <h5 className="font-bold text-xs text-slate-700 flex items-center gap-1.5">
                     <Paperclip className="w-4 h-4 text-slate-600" />
                     <span>เอกสารประกอบสัญญาที่แนบมา (PDF / PNG เท่านั้น)</span>
                   </h5>

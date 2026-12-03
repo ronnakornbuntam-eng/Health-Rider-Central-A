@@ -262,7 +262,7 @@ export interface HospitalContract {
   healthDistrict?: string; // เขตโรงพยาบาล / เขตสุขภาพ (เช่น เขต 1-13)
   contractCategory: string; // ประเภทสัญญา เช่น สัญญาจ้าง / ใบสั่งจ้าง / อื่น ๆ
   contractBillingType?: 'annual_budget' | 'monthly_billing'; // สัญญารายปี/มีวงเงิน vs สัญญารายเดือน
-  fiscalYear?: '2569' | '2570'; // ปีงบประมาณ (2569: ต.ค.68-ก.ย.69, 2570: ต.ค.69-ก.ย.70)
+  fiscalYear?: '2570'; // ปีงบประมาณ 2570 (1 ต.ค. 69 - 30 ก.ย. 70)
   procurementDocKind?: 'contract' | 'po' | 'memo'; // รูปแบบหลัก: สัญญาจ้าง / ใบสั่งจ้าง (PO) / บันทึกข้อความ
   hasPendingChanges?: boolean; // ป้ายสถานะว่ามีคำขอรอตรวจสอบจากส่วนกลาง
   pendingChangeId?: string;
@@ -1796,8 +1796,7 @@ export const INITIAL_DOCUMENT_REQUESTS: DocumentDispatchRequest[] = [
     region: 'ภาคตะวันออก',
     requestType: 'contract_and_po',
     referenceDocNumber: 'CNT-2567-089 / PO-KLUNG-67-0044',
-    urgentLevel: 'urgent',
-    urgentReason: 'รพ. นัดลงนามสัญญาและยื่นเบิกงบประมาณรอบเร่งด่วนสัปดาห์นี้',
+    urgentLevel: 'normal',
     requesterName: 'ธีรพงษ์ ภ. (AM ตะวันออก)',
     requesterRoleId: 'am_east',
     requestedAt: '05 ต.ค. 2569 09:30 น.',
@@ -1936,8 +1935,7 @@ export const INITIAL_DOCUMENT_REQUESTS: DocumentDispatchRequest[] = [
     deliveryMode: 'digital_only',
     digitalRecipientEmail: 'sasithorn.m@company.com',
     referenceDocNumber: 'CNT-2567-109',
-    urgentLevel: 'urgent',
-    urgentReason: 'ใกล้กำหนดยื่นเอกสารเข้าระบบ e-GP ของโรงพยาบาล',
+    urgentLevel: 'normal',
     requesterName: 'ศศิธร ม. (AM อีสาน)',
     requesterRoleId: 'am_northeast',
     requestedAt: '05 ต.ค. 2569 13:45 น.',
@@ -1997,37 +1995,123 @@ const PO_STATUSES: Array<DocumentPO['status']> = [
   'รอลงนาม',
 ];
 
+function computeIsoDaysUntil(expiryIso?: string, fallbackDays = 180): number {
+  if (!expiryIso) return fallbackDays;
+  const expiryMs = new Date(`${expiryIso}T00:00:00`).getTime();
+  if (Number.isNaN(expiryMs)) return fallbackDays;
+  const now = new Date();
+  const todayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  return Math.round((expiryMs - todayMs) / (1000 * 60 * 60 * 24));
+}
+
+function computeElapsedDaysSince(startIso?: string): number {
+  if (!startIso) return 30;
+  const startMs = new Date(`${startIso}T00:00:00`).getTime();
+  if (Number.isNaN(startMs)) return 30;
+  const now = new Date();
+  const todayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const diffDays = Math.round((todayMs - startMs) / (1000 * 60 * 60 * 24));
+  return Math.max(1, Math.min(3650, diffDays));
+}
+
 export const enrichHospitalAnalytics = (
   h: HospitalContract,
   index: number
 ): HospitalContract => {
+  const isSyntheticSeed =
+    /^hosp-\d{1,3}$/.test(h.id) || h.id.startsWith('hosp-gen-');
+
+  // For Excel-imported or manually created hospitals, NEVER fabricate fake billings,
+  // fake memos, fake cancellations, or overwrite fiscal year / budgets.
+  // Instead, compute live usage, remaining budget, burn rate, and expiry metrics from real data.
+  if (!isSyntheticSeed) {
+    const fiscalYear: '2570' = '2570';
+    const isMonthly = h.contractBillingType === 'monthly_billing';
+    const monthlyBillings = Array.isArray(h.monthlyBillings) ? h.monthlyBillings : [];
+    const activeBills = monthlyBillings.filter((b) => b.status !== 'ยกเลิก');
+    const billedSum = activeBills.reduce((sum, b) => sum + (b.amount || 0), 0);
+    const totalTrips = activeBills.reduce((sum, b) => sum + (b.tripsCount || 0), 0);
+
+    const totalBudget = isMonthly ? 0 : Math.max(0, Number(h.totalBudget) || 0);
+    const spentBudget = isMonthly
+      ? billedSum
+      : billedSum > 0 && !(h.spentBudget > 0)
+      ? billedSum
+      : Math.max(0, Number(h.spentBudget) || 0);
+    const remainingBudget = isMonthly ? 0 : totalBudget - spentBudget;
+    const spentPercent =
+      !isMonthly && totalBudget > 0
+        ? Math.round((spentBudget / totalBudget) * 1000) / 10
+        : 0;
+
+    const daysUntilExpiry = computeIsoDaysUntil(
+      h.contractExpiryDate,
+      h.daysUntilExpiry ?? 180
+    );
+
+    const elapsedDays = computeElapsedDaysSince(h.contractStartDate);
+    const dailyBurnRate =
+      spentBudget > 0 ? Math.round(spentBudget / elapsedDays) : 0;
+    const estimatedRunoutDays = isMonthly
+      ? 0
+      : dailyBurnRate > 0
+      ? remainingBudget <= 0
+        ? 0
+        : Math.max(1, Math.round(remainingBudget / dailyBurnRate))
+      : Math.max(0, daysUntilExpiry);
+
+    const preserveCustomStatus =
+      h.contractStatus === 'ยกเลิกบริการ' ||
+      h.contractStatus === 'รอตรวจสอบ' ||
+      h.contractStatus === 'ร่างสัญญา';
+    const contractStatus: HospitalContract['contractStatus'] = preserveCustomStatus
+      ? h.contractStatus
+      : daysUntilExpiry <= 0
+      ? 'สิ้นสุดสัญญา'
+      : daysUntilExpiry <= 60
+      ? 'ใกล้หมดอายุ'
+      : 'มีผลบังคับใช้ (Active)';
+
+    const serviceUsageStatus: 'active' | 'cancelled' =
+      h.serviceUsageStatus ||
+      (contractStatus === 'ยกเลิกบริการ' || contractStatus === 'สิ้นสุดสัญญา'
+        ? 'cancelled'
+        : 'active');
+
+    const statusRisk: HospitalContract['statusRisk'] =
+      !isMonthly && remainingBudget < 0
+        ? 'over_budget'
+        : (!isMonthly && spentPercent >= 90) || daysUntilExpiry <= 30
+        ? 'critical'
+        : (!isMonthly && spentPercent >= 80) || daysUntilExpiry <= 60
+        ? 'warning'
+        : 'normal';
+
+    return {
+      ...h,
+      fiscalYear,
+      totalBudget,
+      spentBudget,
+      remainingBudget,
+      spentPercent,
+      daysUntilExpiry,
+      dailyBurnRate,
+      estimatedRunoutDays,
+      contractStatus,
+      serviceUsageStatus,
+      statusRisk,
+      monthlyTransactions: totalTrips > 0 ? totalTrips : h.monthlyTransactions || 0,
+      monthlyBillings,
+    };
+  }
+
   const isFlagshipSeed = !h.id.startsWith('hosp-gen-');
   const numericSeed =
     parseInt(h.hcode.replace(/\D/g, ''), 10) || index + 1;
 
-  // Determine fiscal year: ~52% FY 2569, ~48% FY 2570
-  let fiscalYear: '2569' | '2570' = h.fiscalYear || '2569';
-  if (!h.fiscalYear) {
-    if (isFlagshipSeed) {
-      fiscalYear = index >= 5 ? '2570' : '2569';
-    } else if (h.contractStartDate >= '2026-10-01') {
-      fiscalYear = '2570';
-    } else if (numericSeed % 2 === 0) {
-      fiscalYear = '2570';
-    } else {
-      fiscalYear = '2569';
-    }
-  }
-
-  // Align start/expiry dates for FY 2570 generated items if they still carry 2025-10-01
-  const contractStartDate =
-    !h.fiscalYear && fiscalYear === '2570' && h.contractStartDate === '2025-10-01'
-      ? '2026-10-01'
-      : h.contractStartDate;
-  const contractExpiryDate =
-    !h.fiscalYear && fiscalYear === '2570' && h.contractStartDate === '2025-10-01'
-      ? '2027-09-30'
-      : h.contractExpiryDate;
+  const fiscalYear: '2570' = '2570';
+  const contractStartDate = h.contractStartDate;
+  const contractExpiryDate = h.contractExpiryDate;
 
   // Service Usage Status: Active vs Cancelled (~5.5% cancelled across generated hospitals)
   let contractStatus = h.contractStatus;
@@ -2047,9 +2131,8 @@ export const enrichHospitalAnalytics = (
 
   if (serviceUsageStatus === 'cancelled') {
     if (!cancelledDate) {
-      const m = String(((numericSeed % 9) + 1)).padStart(2, '0');
       const d = String(((numericSeed * 2) % 27) + 1).padStart(2, '0');
-      cancelledDate = fiscalYear === '2570' ? `2026-11-${d}` : `2026-${m}-${d}`;
+      cancelledDate = `2026-11-${d}`;
     }
     if (!cancelledReason) {
       cancelledReason = CANCELLATION_REASONS[numericSeed % CANCELLATION_REASONS.length];
@@ -2094,7 +2177,7 @@ export const enrichHospitalAnalytics = (
   const memoDoc: DocumentMemo | undefined = shouldHaveMemo
     ? h.documents?.memo || {
         docNumber: `บค.${fiscalYear.slice(-2)}/${String(100 + (numericSeed % 899)).padStart(3, '0')}-${h.hcode.slice(-3)}`,
-        date: fiscalYear === '2570' ? '2026-10-08' : contractStartDate,
+        date: '2026-10-08',
         subject:
           procurementDocKind === 'memo'
             ? `บันทึกข้อความขออนุมัติจ้างบริการจัดส่งยาถึงบ้าน ปีงบประมาณ ${fiscalYear}`
@@ -2108,7 +2191,6 @@ export const enrichHospitalAnalytics = (
       }
     : undefined;
 
-  // Ensure linked monthlyBillings align with fiscalYear & budget if empty or unlinked
   let monthlyBillings = h.monthlyBillings && h.monthlyBillings.length > 0 ? h.monthlyBillings : undefined;
   if (!monthlyBillings) {
     const baseAmt =
@@ -2119,69 +2201,32 @@ export const enrichHospitalAnalytics = (
         : 240000;
     const part1 = Math.round(baseAmt * 0.48);
     const part2 = Math.max(0, baseAmt - part1);
-    if (fiscalYear === '2570') {
-      monthlyBillings = [
-        {
-          id: `bill-fy70-1-${h.id}`,
-          month: 'ตุลาคม 2569',
-          invoiceNumber: `INV-7010-${h.hcode}`,
-          billingDate: '2026-10-31',
-          amount: part1,
-          tripsCount: Math.max(1, Math.round(part1 / 50)),
-          status: 'หักจากวงเงินแล้ว',
-          source: 'google_sheet',
-          deductedAt: '2026-11-04 10:15',
-          deductedBy: 'Admin ส่วนกลาง (Google Sheet Sync)',
-        },
-        {
-          id: `bill-fy70-2-${h.id}`,
-          month: 'พฤศจิกายน 2569',
-          invoiceNumber: `INV-7011-${h.hcode}`,
-          billingDate: '2026-11-22',
-          amount: part2,
-          tripsCount: Math.max(1, Math.round(part2 / 50)),
-          status: 'หักจากวงเงินแล้ว',
-          source: numericSeed % 4 === 0 ? 'manual' : 'google_sheet',
-          deductedAt: '2026-11-23 14:20',
-          deductedBy: numericSeed % 4 === 0 ? h.amName : 'Admin ส่วนกลาง (Google Sheet Sync)',
-        },
-      ];
-    } else {
-      monthlyBillings = [
-        {
-          id: `bill-fy69-1-${h.id}`,
-          month: 'สิงหาคม 2569',
-          invoiceNumber: `INV-6908-${h.hcode}`,
-          billingDate: '2026-08-31',
-          amount: part1,
-          tripsCount: Math.max(1, Math.round(part1 / 50)),
-          status: 'หักจากวงเงินแล้ว',
-          source: 'google_sheet',
-          deductedAt: '2026-09-05 10:00',
-          deductedBy: 'Admin ส่วนกลาง (Google Sheet Sync)',
-        },
-        {
-          id: `bill-fy69-2-${h.id}`,
-          month: 'กันยายน 2569',
-          invoiceNumber: `INV-6909-${h.hcode}`,
-          billingDate: '2026-09-30',
-          amount: part2,
-          tripsCount: Math.max(1, Math.round(part2 / 50)),
-          status: 'หักจากวงเงินแล้ว',
-          source: numericSeed % 5 === 0 ? 'manual' : 'google_sheet',
-          deductedAt: '2026-10-04 14:30',
-          deductedBy: numericSeed % 5 === 0 ? h.amName : 'Admin ส่วนกลาง (Google Sheet Sync)',
-        },
-      ];
-    }
-  } else if (!h.fiscalYear && fiscalYear === '2570' && monthlyBillings.every((b) => b.billingDate < '2026-10-01')) {
-    // Shift auto-generated FY2570 sample invoices into FY 2570 months (Oct-Nov 2569) so FY 2570 billing timeline is populated
-    monthlyBillings = monthlyBillings.map((b, bIdx) => ({
-      ...b,
-      month: bIdx === 0 ? 'ตุลาคม 2569' : 'พฤศจิกายน 2569',
-      billingDate: bIdx === 0 ? '2026-10-31' : '2026-11-20',
-      invoiceNumber: b.invoiceNumber.replace('INV-6908', 'INV-7010').replace('INV-6909', 'INV-7011'),
-    }));
+    monthlyBillings = [
+      {
+        id: `bill-fy70-1-${h.id}`,
+        month: 'ตุลาคม 2569',
+        invoiceNumber: `INV-7010-${h.hcode}`,
+        billingDate: '2026-10-31',
+        amount: part1,
+        tripsCount: Math.max(1, Math.round(part1 / 50)),
+        status: 'หักจากวงเงินแล้ว',
+        source: 'google_sheet',
+        deductedAt: '2026-11-04 10:15',
+        deductedBy: 'Admin ส่วนกลาง (Google Sheet Sync)',
+      },
+      {
+        id: `bill-fy70-2-${h.id}`,
+        month: 'พฤศจิกายน 2569',
+        invoiceNumber: `INV-7011-${h.hcode}`,
+        billingDate: '2026-11-22',
+        amount: part2,
+        tripsCount: Math.max(1, Math.round(part2 / 50)),
+        status: 'หักจากวงเงินแล้ว',
+        source: numericSeed % 4 === 0 ? 'manual' : 'google_sheet',
+        deductedAt: '2026-11-23 14:20',
+        deductedBy: numericSeed % 4 === 0 ? h.amName : 'Admin ส่วนกลาง (Google Sheet Sync)',
+      },
+    ];
   }
 
   return {

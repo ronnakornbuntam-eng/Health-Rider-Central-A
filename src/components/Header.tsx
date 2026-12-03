@@ -177,7 +177,7 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="hidden sm:flex w-8 h-8 rounded-lg bg-white/12 border border-emerald-200/25 text-emerald-100 items-center justify-center shrink-0 shadow-inner transition-transform duration-200 group-hover:scale-105">
                 <ViewIcon className="w-4 h-4" />
               </span>
-              <h1 className="text-sm sm:text-base font-bold text-white tracking-tight truncate leading-normal">
+              <h1 className="text-sm sm:text-base font-bold text-white truncate leading-relaxed">
                 {currentViewInfo.title}
               </h1>
             </div>
@@ -230,7 +230,7 @@ export const Header: React.FC<HeaderProps> = ({
                   >
                     <div className="space-y-0.5 min-w-0 pr-2">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <strong className="text-slate-900 group-hover:text-teal-800 font-semibold truncate leading-snug">
+                        <strong className="text-slate-900 group-hover:text-teal-800 font-semibold truncate leading-relaxed">
                           {hosp.name}
                         </strong>
                         <span className="font-mono text-[10px] text-slate-500 font-semibold shrink-0">
@@ -302,7 +302,7 @@ export const Header: React.FC<HeaderProps> = ({
 
           <div className="hidden lg:flex items-center pl-2.5 border-l border-white/20 whitespace-nowrap shrink-0">
             <span
-              className={`text-xs font-semibold tracking-tight ${
+              className={`text-xs font-semibold ${
                 currentRole.isCentralAdmin ? 'text-amber-200' : 'text-emerald-100'
               }`}
             >

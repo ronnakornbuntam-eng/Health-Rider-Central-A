@@ -29,6 +29,7 @@ import {
   ShieldCheck as ShieldIcon,
   Wallet,
   FileSpreadsheet,
+  Trash2,
 } from 'lucide-react';
 import { HospitalContract, RoleConfig, formatTableHospitalName } from '../data/contractsData';
 
@@ -43,6 +44,7 @@ interface HospitalDirectorySearchProps {
   onNavigateToFinance?: () => void;
   onOpenImportModal?: () => void;
   onOpenExportModal?: () => void;
+  onClearAllHospitals?: () => void;
 }
 
 export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = ({
@@ -54,7 +56,9 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
   onNavigateToFinance,
   onOpenImportModal,
   onOpenExportModal,
+  onClearAllHospitals,
 }) => {
+  const [confirmClearAll, setConfirmClearAll] = useState<boolean>(false);
   // Search and Filter states
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedRegion, setSelectedRegion] = useState<string>('all');
@@ -169,6 +173,8 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
         const q = searchQuery.toLowerCase().trim();
         const matchName = h.name.toLowerCase().includes(q);
         const matchHcode = h.hcode.toLowerCase().includes(q);
+        const matchCus = (h.cusCode || '').toLowerCase().includes(q);
+        const matchDistrict = (h.healthDistrict || '').toLowerCase().includes(q);
         const matchContract = h.contractNumber.toLowerCase().includes(q);
         const matchPo = h.documents.po.docNumber.toLowerCase().includes(q);
         const matchProvince = h.province.toLowerCase().includes(q);
@@ -183,6 +189,8 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
         if (
           !matchName &&
           !matchHcode &&
+          !matchCus &&
+          !matchDistrict &&
           !matchContract &&
           !matchPo &&
           !matchProvince &&
@@ -360,6 +368,40 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
               <Download className="w-4 h-4 text-slate-600" />
               <span>ส่งออก Excel</span>
             </button>
+          )}
+
+          {currentRole.canImport && onClearAllHospitals && hospitals.length > 0 && (
+            confirmClearAll ? (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-300 text-xs shrink-0">
+                <span className="text-rose-800 font-semibold whitespace-nowrap">ยืนยันลบเหลือ 0?</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClearAllHospitals();
+                    setConfirmClearAll(false);
+                  }}
+                  className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
+                >
+                  ลบทั้งหมด
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearAll(false)}
+                  className="px-2 py-0.5 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClearAll(true)}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded-lg text-xs font-semibold shadow-2xs transition-all shrink-0 whitespace-nowrap cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>ล้างข้อมูล (0)</span>
+              </button>
+            )
           )}
 
           <button
@@ -587,6 +629,12 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
                             </span>
                             <span>•</span>
                             <span>{hosp.province}</span>
+                            {hosp.healthDistrict && (
+                              <>
+                                <span>•</span>
+                                <span className="text-teal-700 font-sans font-medium">{hosp.healthDistrict}</span>
+                              </>
+                            )}
                             {hosp.hasBankGuarantee && (
                               <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-amber-50 text-amber-900 border border-amber-200 text-[10px] font-bold" title={`หนังสือค้ำประกัน ${hosp.bankGuarantee?.bankName || ''} วงเงิน ${hosp.bankGuarantee?.guaranteeAmount?.toLocaleString() || ''} บ.`}>
                                 <Landmark className="w-2.5 h-2.5 text-amber-700" />
@@ -716,12 +764,15 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
                       <h3 className="font-bold text-slate-900 group-hover:text-teal-700 transition-colors text-sm">
                         {hosp.name}
                       </h3>
-                      <div className="text-[11px] text-slate-500 font-mono flex items-center gap-1 mt-0.5">
+                      <div className="text-[11px] text-slate-500 font-mono flex items-center gap-1 mt-0.5 flex-wrap">
                         <span className="font-bold text-slate-700 bg-slate-100 px-1 rounded">
                           H:{hosp.hcode}
                         </span>
                         <span>•</span>
                         <span>{hosp.province} ({getRegionShort(hosp.region)})</span>
+                        {hosp.healthDistrict && (
+                          <span className="font-sans text-teal-700 font-medium">· {hosp.healthDistrict}</span>
+                        )}
                       </div>
                     </div>
                     {renderStatusBadge(hosp)}

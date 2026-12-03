@@ -186,8 +186,6 @@ export const DocumentRequestsCenter: React.FC<DocumentRequestsCenterProps> = ({
   const [deliveryMode, setDeliveryMode] = useState<'postal_shipping' | 'digital_only'>('postal_shipping');
   const [digitalRecipientEmail, setDigitalRecipientEmail] = useState<string>('');
   const [refDocNo, setRefDocNo] = useState<string>('');
-  const [urgentLevel, setUrgentLevel] = useState<'normal' | 'urgent'>('normal');
-  const [urgentReason, setUrgentReason] = useState<string>('');
   const [recipientName, setRecipientName] = useState<string>('');
   const [recipientPhone, setRecipientPhone] = useState<string>('');
   const [shippingAddress, setShippingAddress] = useState<string>('');
@@ -381,8 +379,6 @@ export const DocumentRequestsCenter: React.FC<DocumentRequestsCenterProps> = ({
       setIsCreateOpen(true);
       setReqType('contract_and_po');
       setDeliveryMode('postal_shipping');
-      setUrgentLevel('normal');
-      setUrgentReason('');
       setCreateDocsChecklist({
         companyCert: true,
         vatRegPP20: true,
@@ -405,8 +401,6 @@ export const DocumentRequestsCenter: React.FC<DocumentRequestsCenterProps> = ({
     const defaultHosp = availableHospitals[0] || hospitals[0];
     setReqType('contract_and_po');
     setDeliveryMode('postal_shipping');
-    setUrgentLevel('normal');
-    setUrgentReason('');
     setAmAttachedFileName('');
     setAmNotes('');
     setStampReqNotes('');
@@ -585,10 +579,6 @@ export const DocumentRequestsCenter: React.FC<DocumentRequestsCenterProps> = ({
       setCreateError('กรุณาค้นหาและกดเลือกโรงพยาบาลที่ต้องการขอเอกสาร');
       return;
     }
-    if (urgentLevel === 'urgent' && !urgentReason.trim()) {
-      setCreateError('กรุณาระบุเหตุผลความเร่งด่วนเมื่อเลือกคำขอด่วน');
-      return;
-    }
     if (createDocsChecklist.otherDocsEnabled && !(createDocsChecklist.otherDocsNote || '').trim()) {
       setCreateError('กรุณาเขียนระบุรายละเอียดเอกสารอื่นๆ ที่ต้องการ');
       return;
@@ -645,8 +635,7 @@ export const DocumentRequestsCenter: React.FC<DocumentRequestsCenterProps> = ({
       deliveryMode,
       digitalRecipientEmail: deliveryMode === 'digital_only' ? digitalRecipientEmail.trim() || undefined : undefined,
       referenceDocNumber: refDocNo.trim() || '-',
-      urgentLevel,
-      urgentReason: urgentLevel === 'urgent' ? urgentReason.trim() : undefined,
+      urgentLevel: 'normal',
       requesterName: currentRole.amName || currentRole.name,
       requesterRoleId: currentRole.id,
       requestedAt: formatThaiNow(),
@@ -997,25 +986,6 @@ export const DocumentRequestsCenter: React.FC<DocumentRequestsCenterProps> = ({
                         <div className="font-mono font-bold text-slate-900 group-hover:text-teal-700">
                           {req.requestNumber}
                         </div>
-                        <div className="mt-1 flex items-center gap-1.5">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                              req.urgentLevel === 'urgent'
-                                ? 'bg-rose-50 text-rose-700 border-rose-200'
-                                : 'bg-slate-100 text-slate-600 border-slate-200'
-                            }`}
-                          >
-                            {req.urgentLevel === 'urgent' ? 'ด่วนมาก' : 'ปกติ'}
-                          </span>
-                        </div>
-                        {req.urgentLevel === 'urgent' && req.urgentReason && (
-                          <div
-                            className="text-[10px] text-rose-700 mt-0.5 max-w-[165px] truncate"
-                            title={req.urgentReason}
-                          >
-                            {req.urgentReason}
-                          </div>
-                        )}
                       </td>
 
                       <td className="py-3.5 px-3.5">
@@ -1296,7 +1266,7 @@ export const DocumentRequestsCenter: React.FC<DocumentRequestsCenterProps> = ({
                   {selectedHospitalForCreate && (
                     <div className="p-3 bg-teal-50/60 border border-teal-200 rounded-xl flex items-center justify-between gap-3 flex-wrap">
                       <div className="min-w-0">
-                        <div className="text-[10px] font-bold text-teal-800 uppercase tracking-wide">
+                        <div className="text-[10px] font-bold text-teal-800">
                           โรงพยาบาลที่เลือก
                         </div>
                         <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
@@ -1366,88 +1336,24 @@ export const DocumentRequestsCenter: React.FC<DocumentRequestsCenterProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">ระดับความเร่งด่วน</label>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setUrgentLevel('normal');
-                          setUrgentReason('');
-                        }}
-                        className={`py-2 px-2.5 rounded-md border text-center font-semibold transition-all ${
-                          urgentLevel === 'normal'
-                            ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
-                            : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-white'
-                        }`}
-                      >
-                        ปกติ (3-5 วันทำการ)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setUrgentLevel('urgent')}
-                        className={`py-2 px-2.5 rounded-md border text-center font-semibold transition-all ${
-                          urgentLevel === 'urgent'
-                            ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
-                            : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-rose-50 hover:text-rose-700'
-                        }`}
-                      >
-                        ด่วนมาก (เร่งดำเนินการ)
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">แนบไฟล์ร่างสัญญา/ใบสั่งจ้าง (.PDF/.PNG)</label>
-                    <label className="w-full p-2 bg-white hover:bg-teal-50 border border-dashed border-teal-400 rounded-md cursor-pointer flex items-center justify-center gap-1.5 text-teal-800 font-semibold">
-                      <Upload className="w-3.5 h-3.5" />
-                      <span className="truncate">
-                        {amAttachedFileName ? amAttachedFileName : 'เลือกไฟล์แนบ'}
-                      </span>
-                      <input
-                        type="file"
-                        accept=".pdf,.png,application/pdf,image/png"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (file) setAmAttachedFileName(file.name);
-                        }}
-                        className="hidden"
-                      />
-                    </label>
-                  </div>
-                </div>
-
-                {urgentLevel === 'urgent' && (
-                  <div className="p-3 bg-rose-50/70 border border-rose-200 rounded-lg space-y-2">
-                    <label className="block font-bold text-rose-900">
-                      เหตุผลความเร่งด่วน <span className="text-rose-600">*</span>
-                    </label>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">แนบไฟล์ร่างสัญญา/ใบสั่งจ้าง (.PDF/.PNG)</label>
+                  <label className="w-full p-2 bg-white hover:bg-teal-50 border border-dashed border-teal-400 rounded-md cursor-pointer flex items-center justify-center gap-1.5 text-teal-800 font-semibold">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span className="truncate">
+                      {amAttachedFileName ? amAttachedFileName : 'เลือกไฟล์แนบ'}
+                    </span>
                     <input
-                      type="text"
-                      value={urgentReason}
-                      onChange={(e) => setUrgentReason(e.target.value)}
-                      placeholder="ระบุเหตุผลที่ต้องเร่งดำเนินการ เช่น รพ. นัดเซ็นสัญญาวันศุกร์ / ใกล้ปิดรับเอกสาร e-GP..."
-                      className="w-full p-2 bg-white border border-rose-300 rounded-md focus:outline-rose-600 text-slate-900"
+                      type="file"
+                      accept=".pdf,.png,application/pdf,image/png"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) setAmAttachedFileName(file.name);
+                      }}
+                      className="hidden"
                     />
-                    <div className="flex flex-wrap gap-1.5">
-                      {[
-                        'รพ. นัดลงนามสัญญาด่วน',
-                        'ใกล้กำหนดปิดยื่นเอกสาร e-GP',
-                        'รพ. เร่งเบิกจ่ายงวดงบประมาณ',
-                      ].map((preset) => (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() => setUrgentReason(preset)}
-                          className="px-2 py-0.5 text-[11px] bg-white hover:bg-rose-100 text-rose-800 border border-rose-200 rounded font-medium transition-colors"
-                        >
-                          + {preset}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                  </label>
+                </div>
               </div>
 
               {/* Step 3: Requested Supporting Docs Checklist + Explicit Other Option */}
@@ -2316,20 +2222,7 @@ export const DocumentRequestsCenter: React.FC<DocumentRequestsCenterProps> = ({
                           : 'ไม่ระบุ'}
                       </span>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-500">ความเร่งด่วน:</span>
-                      <span className={activeRequest.urgentLevel === 'urgent' ? 'font-bold text-rose-600' : 'text-slate-700'}>
-                        {activeRequest.urgentLevel === 'urgent' ? 'ด่วนมาก' : 'ปกติ'}
-                      </span>
-                    </div>
                   </div>
-
-                  {activeRequest.urgentLevel === 'urgent' && activeRequest.urgentReason && (
-                    <div className="p-2.5 bg-rose-50 rounded-lg border border-rose-200 text-rose-900 leading-relaxed">
-                      <span className="font-bold block mb-0.5">เหตุผลความเร่งด่วน:</span>
-                      {activeRequest.urgentReason}
-                    </div>
-                  )}
 
                   {activeRequest.amAttachedFileName && (
                     <div className="p-2 bg-white rounded-lg border border-slate-200 flex items-center justify-between">

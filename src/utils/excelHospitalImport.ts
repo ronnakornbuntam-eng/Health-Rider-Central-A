@@ -72,7 +72,8 @@ const HEADER_ALIASES: Record<string, string[]> = {
   poNumber: ['ใบสั่งจ้างเลขที่', 'เลขที่ใบสั่งจ้าง', 'po', 'ponumber', 'contractno', 'เลขที่สัญญา'],
   startDate: ['วันเริ่มต้นสัญญา', 'วันที่เริ่มสัญญา', 'วันเริ่มสัญญา', 'startdate', 'contractstartdate'],
   endDate: ['วันสิ้นสุดสัญญา', 'วันหมดอายุ', 'วันหมดอายุสัญญา', 'enddate', 'expirydate', 'contractexpirydate'],
-  poBudget: ['วงเงินในใบสั่งจ้าง', 'วงเงินใบสั่งจ้าง', 'วงเงิน', 'งบประมาณ', 'totalbudget', 'pobudget', 'budget'],
+  poBudget: ['วงเงินในใบสั่งจ้าง', 'วงเงินใบสั่งจ้าง', 'วงเงินสัญญา', 'วงเงิน', 'งบประมาณ', 'totalbudget', 'pobudget', 'budget'],
+  spentBudget: ['ยอดใช้ไปแล้ว', 'ใช้ไปแล้ว', 'ใช้ไปสะสม', 'เบิกจ่ายแล้ว', 'ยอดวางบิลสะสม', 'spentbudget', 'spent'],
 };
 
 function getFieldValue(normalizedRow: Record<string, unknown>, fieldKey: keyof typeof HEADER_ALIASES): string {
@@ -239,13 +240,8 @@ function computeDurationLabel(startIso: string, endIso: string): string {
   return months >= 12 ? `${Math.round(months / 12)} ปี (${months} เดือน)` : `${months} เดือน`;
 }
 
-function inferFiscalYear(startIso: string, endIso: string): '2569' | '2570' {
-  const target = endIso || startIso;
-  if (!target) return '2569';
-  const year = Number(target.slice(0, 4));
-  const month = Number(target.slice(5, 7));
-  if (year > 2026 || (year === 2026 && month >= 10)) return '2570';
-  return '2569';
+function inferFiscalYear(_startIso: string, _endIso: string): '2570' {
+  return '2570';
 }
 
 export function readExcelWorkbook(
@@ -310,10 +306,12 @@ export function readExcelWorkbook(
     const startDateRaw = getRawCellValue(normalizedRow, 'startDate');
     const endDateRaw = getRawCellValue(normalizedRow, 'endDate');
     const poBudgetRaw = getRawCellValue(normalizedRow, 'poBudget');
+    const spentBudgetRaw = getRawCellValue(normalizedRow, 'spentBudget');
 
     const startDateIso = parseExcelDateToIso(startDateRaw);
     const endDateIso = parseExcelDateToIso(endDateRaw);
     const poBudget = parseBudgetNumber(poBudgetRaw);
+    const importedSpent = parseBudgetNumber(spentBudgetRaw);
 
     const warnings: string[] = [];
     if (!hcode && !hospitalName) {
@@ -373,14 +371,22 @@ export function readExcelWorkbook(
         : matched?.contractBillingType || 'annual_budget';
     const resolvedModel = model || matched?.contractCategory || 'ใบสั่งจ้าง (PO)';
     const resolvedPoNumber = poNumber || matched?.documents?.po?.docNumber || matched?.contractNumber || '-';
-    const resolvedBudget =
-      poBudget !== null ? poBudget : matched?.totalBudget ?? 0;
     const resolvedPoAmount =
-      poBudget !== null ? poBudget : matched?.poAmount ?? resolvedBudget;
-    const resolvedSpent = matched?.spentBudget ?? 0;
-    const resolvedRemaining = Math.max(0, resolvedBudget - resolvedSpent);
+      poBudget !== null ? poBudget : matched?.poAmount ?? matched?.totalBudget ?? 0;
+    const resolvedBudget =
+      resolvedBillingType === 'monthly_billing'
+        ? 0
+        : poBudget !== null
+        ? poBudget
+        : matched?.totalBudget ?? resolvedPoAmount;
+    const resolvedSpent =
+      importedSpent !== null ? importedSpent : matched?.spentBudget ?? 0;
+    const resolvedRemaining =
+      resolvedBillingType === 'monthly_billing' ? 0 : resolvedBudget - resolvedSpent;
     const resolvedSpentPct =
-      resolvedBudget > 0 ? Math.round((resolvedSpent / resolvedBudget) * 1000) / 10 : 0;
+      resolvedBillingType !== 'monthly_billing' && resolvedBudget > 0
+        ? Math.round((resolvedSpent / resolvedBudget) * 1000) / 10
+        : 0;
 
     const resolvedContractStatus: HospitalContract['contractStatus'] =
       daysLeft <= 0
@@ -424,6 +430,7 @@ export function readExcelWorkbook(
           daysUntilExpiry: daysLeft,
           contractStatus: resolvedContractStatus,
           totalBudget: resolvedBudget,
+          spentBudget: resolvedSpent,
           poAmount: resolvedPoAmount,
           remainingBudget: resolvedRemaining,
           spentPercent: resolvedSpentPct,
@@ -434,6 +441,10 @@ export function readExcelWorkbook(
           },
           documents: {
             ...matched.documents,
+            qt: {
+              ...matched.documents.qt,
+              amount: resolvedPoAmount,
+            },
             po: {
               ...matched.documents.po,
               docNumber: resolvedPoNumber,
@@ -442,6 +453,7 @@ export function readExcelWorkbook(
             },
             contractAgreement: {
               ...matched.documents.contractAgreement,
+              contractNumber: resolvedPoNumber !== '-' ? resolvedPoNumber : matched.documents.contractAgreement.contractNumber,
               effectiveStartDate: resolvedStart,
               effectiveEndDate: resolvedEnd,
             },
@@ -478,19 +490,27 @@ export function readExcelWorkbook(
           hospitalDirector: `ผู้อำนวยการ ${resolvedName}`,
           hospitalCoordinator: '-',
           totalBudget: resolvedBudget,
-          spentBudget: 0,
-          remainingBudget: resolvedBudget,
-          spentPercent: 0,
+          spentBudget: resolvedSpent,
+          remainingBudget: resolvedRemaining,
+          spentPercent: resolvedSpentPct,
           poAmount: resolvedPoAmount,
           dailyBurnRate: 0,
-          estimatedRunoutDays: Math.max(1, daysLeft),
+          estimatedRunoutDays: Math.max(0, daysLeft),
           amName: updateAm || 'ส่วนกลาง',
           amPhone: '-',
           amEmail: '-',
-          statusRisk: daysLeft <= 30 ? 'critical' : daysLeft <= 60 ? 'warning' : 'normal',
+          statusRisk:
+            resolvedBillingType !== 'monthly_billing' && resolvedRemaining < 0
+              ? 'over_budget'
+              : daysLeft <= 30 || resolvedSpentPct >= 90
+              ? 'critical'
+              : daysLeft <= 60 || resolvedSpentPct >= 80
+              ? 'warning'
+              : 'normal',
           legalStatus: 'ปกติ (สมบูรณ์)',
           stampDutyStatus: 'รอชำระอากร',
           monthlyTransactions: 0,
+          monthlyBillings: [],
           lastUpdated: nowThai,
           documents: {
             qt: {
@@ -533,6 +553,13 @@ export function readExcelWorkbook(
           auditLogs: [auditEntry],
         };
 
+    const enriched = enrichHospitalAnalytics(baseHospital, idx);
+    // Update maps so subsequent duplicate rows in the same Excel file merge cleanly
+    if (enriched.hcode) byHcode.set(enriched.hcode.trim().toLowerCase(), enriched);
+    if (enriched.cusCode) byCusId.set(enriched.cusCode.trim().toLowerCase(), enriched);
+    const enrichedStripped = enriched.name.replace(/^(?:โรงพยาบาล|รพ\.)\s*/u, '').trim().toLowerCase();
+    if (enrichedStripped) byName.set(enrichedStripped, enriched);
+
     return {
       rowNumber: idx + 2,
       hcode: baseHospital.hcode,
@@ -551,7 +578,7 @@ export function readExcelWorkbook(
       action: matched ? 'update' : 'create',
       matchedHospitalId: matched?.id,
       warnings,
-      hospital: enrichHospitalAnalytics(baseHospital, idx),
+      hospital: enriched,
     };
   });
 
@@ -578,9 +605,9 @@ export function downloadHospitalExcelTemplate(): void {
       'เขตโรงพยาบาล': 'เขต 7',
       'Update AM': 'ทีมอีสาน',
       'ภาค': 'ภาคตะวันออกเฉียงเหนือ',
-      'ใบสั่งจ้างเลขที่': 'PO-2569-0118',
-      'วันเริ่มต้นสัญญา': '2025-10-01',
-      'วันสิ้นสุดสัญญา': '2026-09-30',
+      'ใบสั่งจ้างเลขที่': 'PO-2570-0118',
+      'วันเริ่มต้นสัญญา': '2026-10-01',
+      'วันสิ้นสุดสัญญา': '2027-09-30',
       'วงเงินในใบสั่งจ้าง': 500000,
     },
     {
@@ -593,9 +620,9 @@ export function downloadHospitalExcelTemplate(): void {
       'เขตโรงพยาบาล': 'เขต 1',
       'Update AM': 'ทีมเหนือ',
       'ภาค': 'ภาคเหนือ',
-      'ใบสั่งจ้างเลขที่': 'PO-2569-0245',
-      'วันเริ่มต้นสัญญา': '2025-11-01',
-      'วันสิ้นสุดสัญญา': '2026-10-31',
+      'ใบสั่งจ้างเลขที่': 'PO-2570-0245',
+      'วันเริ่มต้นสัญญา': '2026-11-01',
+      'วันสิ้นสุดสัญญา': '2027-10-31',
       'วงเงินในใบสั่งจ้าง': 1200000,
     },
   ];

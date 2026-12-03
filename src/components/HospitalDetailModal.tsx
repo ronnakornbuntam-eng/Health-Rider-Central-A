@@ -81,7 +81,7 @@ export const HospitalDetailModal: React.FC<HospitalDetailModalProps> = ({
         <div className="p-5 bg-white border-b border-slate-200 text-slate-900 flex items-start justify-between shrink-0">
           <div className="space-y-1.5 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-xl font-bold tracking-tight text-slate-900">{hospital.name}</span>
+              <span className="text-xl font-bold text-slate-900">{hospital.name}</span>
               <span className="text-xs font-mono font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300">
                 H-CODE: {hospital.hcode}
               </span>
@@ -99,6 +99,12 @@ export const HospitalDetailModal: React.FC<HospitalDetailModalProps> = ({
               <span className="text-slate-700 font-medium">{hospital.hospitalType}</span>
               <span>•</span>
               <span className="text-slate-500">{hospital.province} ({hospital.region})</span>
+              {hospital.healthDistrict && (
+                <>
+                  <span>•</span>
+                  <span className="text-teal-800 font-medium">{hospital.healthDistrict}</span>
+                </>
+              )}
             </p>
           </div>
 
@@ -371,17 +377,17 @@ export const HospitalDetailModal: React.FC<HospitalDetailModalProps> = ({
                         </strong>
                       </div>
                       <div className="p-2.5 bg-white rounded-lg border border-slate-200">
-                        <span className="text-[10px] text-slate-400 block">อัตราค่าบริการต่อเที่ยว</span>
+                        <span className="text-[10px] text-slate-400 block">อัตราค่าบริการต่อ Transaction</span>
                         <strong className="font-mono text-slate-800">
-                          {hospital.documents.qt.unitPricePerTrip} บาท / เที่ยว
+                          {hospital.documents.qt.unitPricePerTrip} บาท / Transaction
                         </strong>
                       </div>
                     </div>
 
                     <div className="p-3 bg-white rounded-lg border border-slate-200 text-xs space-y-1">
                       <div className="flex justify-between text-slate-600">
-                        <span>จำนวนเที่ยวจัดส่งที่ครอบคลุมในสัญญา:</span>
-                        <span className="font-mono font-bold text-slate-800">{hospital.documents.qt.itemsCount.toLocaleString()} เที่ยว</span>
+                        <span>จำนวน Transaction ที่ครอบคลุมในสัญญา:</span>
+                        <span className="font-mono font-bold text-slate-800">{hospital.documents.qt.itemsCount.toLocaleString()} Transaction</span>
                       </div>
                       <div className="flex justify-between text-slate-600">
                         <span>ผู้อนุมัติราคาฝ่ายสถานพยาบาล:</span>
@@ -757,9 +763,9 @@ export const HospitalDetailModal: React.FC<HospitalDetailModalProps> = ({
                       </span>
                     </div>
                     <div className="p-3 bg-slate-50 rounded-lg border border-slate-200">
-                      <span className="text-[10px] text-slate-500 block">เที่ยวจัดส่งรวม</span>
+                      <span className="text-[10px] text-slate-500 block">จำนวน Transaction รวม</span>
                       <span className="font-bold text-slate-900 font-mono tabular-nums text-sm">
-                        {totalTrips.toLocaleString()} เที่ยว
+                        {totalTrips.toLocaleString()} Transaction
                       </span>
                     </div>
                   </div>
@@ -796,7 +802,7 @@ export const HospitalDetailModal: React.FC<HospitalDetailModalProps> = ({
                         <tr>
                           <th className="py-2.5 px-3">รอบบิล / วันที่</th>
                           <th className="py-2.5 px-3">เลขที่ใบแจ้งหนี้</th>
-                          <th className="py-2.5 px-3 text-right">เที่ยวจัดส่ง</th>
+                          <th className="py-2.5 px-3 text-right">จำนวน Transaction</th>
                           <th className="py-2.5 px-3 text-right">ยอดวางบิล (บาท)</th>
                           <th className="py-2.5 px-3 text-center">สถานะ</th>
                           <th className="py-2.5 px-3">แหล่งที่มา</th>

@@ -26,8 +26,8 @@ interface ContractAnalyticsDashboardProps {
   hospitals: HospitalContract[];
   currentRole: RoleConfig;
   initialTab?: AnalyticsTab;
-  selectedFiscalYear?: '2569' | '2570';
-  onFiscalYearChange?: (fy: '2569' | '2570') => void;
+  selectedFiscalYear?: '2570';
+  onFiscalYearChange?: (fy: '2570') => void;
   onSelectHospital: (hospital: HospitalContract) => void;
   onNavigateToView: (view: ViewType) => void;
   onOpenGoogleSheetsSync: () => void;
@@ -75,9 +75,8 @@ const buildDonutArcs = (series: DonutDatum[], radius = 56) => {
   };
 };
 
-const getHospitalFiscalYear = (h: HospitalContract): '2569' | '2570' => {
-  if (h.fiscalYear === '2569' || h.fiscalYear === '2570') return h.fiscalYear;
-  return h.contractStartDate >= '2026-10-01' ? '2570' : '2569';
+const getHospitalFiscalYear = (_h: HospitalContract): '2570' => {
+  return '2570';
 };
 
 const isHospitalCancelled = (h: HospitalContract): boolean => {
@@ -96,7 +95,7 @@ interface ProcurementRegisterRow {
   subject: string;
   amount: number;
   status: string;
-  fiscalYear: '2569' | '2570';
+  fiscalYear: '2570';
   hospital: HospitalContract;
 }
 
@@ -105,7 +104,6 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
   currentRole,
   initialTab = 'all',
   selectedFiscalYear: controlledFiscalYear,
-  onFiscalYearChange,
   onSelectHospital,
   onNavigateToView,
   onOpenGoogleSheetsSync,
@@ -116,13 +114,8 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
     setActiveTab(initialTab);
   }, [initialTab]);
 
-  // Global cross-dashboard filters (Fiscal Year 2569 & 2570 are NEVER merged)
-  const [internalFiscalYear, setInternalFiscalYear] = useState<'2569' | '2570'>('2569');
-  const fiscalYearFilter = controlledFiscalYear ?? internalFiscalYear;
-  const setFiscalYearFilter = (fy: '2569' | '2570') => {
-    if (onFiscalYearChange) onFiscalYearChange(fy);
-    else setInternalFiscalYear(fy);
-  };
+  // Global cross-dashboard filters (FY 2570)
+  const fiscalYearFilter: '2570' = controlledFiscalYear ?? '2570';
 
   const [regionFilter, setRegionFilter] = useState<string>('all');
   const [docKindFilter, setDocKindFilter] = useState<'all' | 'contract' | 'po' | 'memo'>('all');
@@ -758,20 +751,20 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
   return (
     <div className="w-full max-w-full min-w-0 space-y-5 pb-12">
       {/* Top Toolbar: 4 Dashboard View Modes + Multi-Dimensional Filters + Sync CTA */}
-      <div className="bg-white p-3.5 rounded-lg border border-slate-200 space-y-3">
+      <div className="bg-gradient-to-b from-teal-50/35 to-white p-3.5 rounded-lg border border-slate-200 border-t-2 border-t-teal-600 space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           {/* Dashboard Mode Switcher */}
-          <div className="flex items-center p-1 bg-slate-100 rounded-lg border border-slate-200 overflow-x-auto">
+          <div className="flex items-center p-1 bg-slate-100/90 rounded-lg border border-slate-200 overflow-x-auto gap-1">
             <button
               type="button"
               onClick={() => setActiveTab('all')}
               className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
                 activeTab === 'all'
-                  ? 'bg-white text-slate-900 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-teal-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
               }`}
             >
-              <LayoutGrid className="w-3.5 h-3.5 text-slate-700" />
+              <LayoutGrid className={`w-3.5 h-3.5 ${activeTab === 'all' ? 'text-teal-100' : 'text-slate-600'}`} />
               <span>รวมทุกแดชบอร์ด (3 มิติ)</span>
             </button>
             <button
@@ -779,23 +772,23 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
               onClick={() => setActiveTab('fiscal')}
               className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
                 activeTab === 'fiscal'
-                  ? 'bg-white text-slate-900 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-teal-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
               }`}
             >
-              <CalendarRange className="w-3.5 h-3.5 text-teal-700" />
-              <span>ปีงบ 2569 / 2570 (วางบิล)</span>
+              <CalendarRange className={`w-3.5 h-3.5 ${activeTab === 'fiscal' ? 'text-teal-100' : 'text-teal-700'}`} />
+              <span>ปีงบประมาณ 2570 (วางบิล)</span>
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('procurement')}
               className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
                 activeTab === 'procurement'
-                  ? 'bg-white text-slate-900 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-sky-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
               }`}
             >
-              <FileText className="w-3.5 h-3.5 text-sky-700" />
+              <FileText className={`w-3.5 h-3.5 ${activeTab === 'procurement' ? 'text-sky-100' : 'text-sky-700'}`} />
               <span>ใบสั่งจ้าง (PO) &amp; บันทึกข้อความ</span>
             </button>
             <button
@@ -803,11 +796,11 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
               onClick={() => setActiveTab('service_status')}
               className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
                 activeTab === 'service_status'
-                  ? 'bg-white text-slate-900 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-emerald-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
               }`}
             >
-              <Building2 className="w-3.5 h-3.5 text-emerald-700" />
+              <Building2 className={`w-3.5 h-3.5 ${activeTab === 'service_status' ? 'text-emerald-100' : 'text-emerald-700'}`} />
               <span>รพ. ใช้งาน &amp; ยกเลิกบริการ</span>
             </button>
           </div>
@@ -832,66 +825,9 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
           </div>
         </div>
 
-        {/* Multi-Dimensional Filter Grid (Fiscal Year 2569 / 2570 strictly separated) */}
+        {/* Multi-Dimensional Filter Grid (FY 2570) */}
         <div className="pt-2.5 border-t border-slate-100 space-y-2.5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-xs font-semibold text-slate-600">
-                เลือกปีงบประมาณ (แยกแสดงทีละปีงบ ไม่นำมารวมกัน):
-              </span>
-              <div className="flex items-center p-0.5 bg-slate-100 rounded-md border border-slate-200 text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFiscalYearFilter('2569');
-                    setHoveredFiscalSlice(null);
-                    resetPages();
-                  }}
-                  className={`px-3 py-1 rounded font-semibold transition-colors whitespace-nowrap ${
-                    fiscalYearFilter === '2569'
-                      ? 'bg-teal-700 text-white shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  ปีงบประมาณ 2569 (1 ต.ค. 68 – 30 ก.ย. 69)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFiscalYearFilter('2570');
-                    setHoveredFiscalSlice(null);
-                    resetPages();
-                  }}
-                  className={`px-3 py-1 rounded font-semibold transition-colors whitespace-nowrap ${
-                    fiscalYearFilter === '2570'
-                      ? 'bg-sky-700 text-white shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  ปีงบประมาณ 2570 (1 ต.ค. 69 – 30 ก.ย. 70)
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 text-xs">
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                ปีงบประมาณ
-              </label>
-              <select
-                value={fiscalYearFilter}
-                onChange={(e) => {
-                  setFiscalYearFilter(e.target.value as '2569' | '2570');
-                  setHoveredFiscalSlice(null);
-                  resetPages();
-                }}
-                className="w-full bg-teal-50/60 hover:bg-teal-50 border border-teal-300 font-semibold text-slate-900 rounded-md px-2.5 py-1.5 focus:outline-teal-600 focus:bg-white transition-colors"
-              >
-                <option value="2569">ปีงบประมาณ 2569</option>
-                <option value="2570">ปีงบประมาณ 2570</option>
-              </select>
-            </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
 
             <div>
               <label className="block text-[11px] font-semibold text-slate-500 mb-1">
@@ -1034,17 +970,19 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
       {(activeTab === 'all' || activeTab === 'fiscal') && (
         <div className="space-y-4">
           {activeTab === 'all' && (
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <CalendarRange className="w-4 h-4 text-teal-700" />
-                <h2 className="text-sm font-bold text-slate-900">
+            <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg bg-gradient-to-r from-teal-50/90 via-teal-50/40 to-white border border-teal-200/70">
+              <div className="flex items-center gap-2.5">
+                <div className="w-7 h-7 rounded-lg bg-teal-700 text-white flex items-center justify-center shrink-0">
+                  <CalendarRange className="w-4 h-4" />
+                </div>
+                <h2 className="text-sm font-bold text-teal-950">
                   1. แดชบอร์ดมูลค่าสัญญา ปีงบประมาณ {fiscalYearFilter} (เชื่อมยอดใช้ไปจากการวางบิล)
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={() => setActiveTab('fiscal')}
-                className="text-xs font-semibold text-teal-700 hover:text-teal-900 flex items-center gap-0.5"
+                className="text-xs font-semibold text-teal-800 hover:text-teal-950 flex items-center gap-0.5 whitespace-nowrap shrink-0"
               >
                 <span>เปิดตารางวางบิลราย รพ.</span>
                 <ChevronRight className="w-3.5 h-3.5" />
@@ -1052,16 +990,16 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
             </div>
           )}
 
-          {/* Single Fiscal Year Summary Cards (Never merges FY 2569 + FY 2570) */}
+          {/* Fiscal Year 2570 Summary Cards */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             {/* Card 1: Total Contract Value */}
-            <div className="bg-white p-4 rounded-lg border border-teal-200">
+            <div className="bg-gradient-to-b from-teal-50/40 to-white p-4 rounded-lg border border-teal-200 border-t-2 border-t-teal-600">
               <div className="flex items-center justify-between text-xs text-slate-500">
-                <span className="font-bold text-slate-900 text-sm">
+                <span className="font-bold text-teal-950 text-sm">
                   มูลค่าสัญญา ปีงบ {fiscalYearFilter}
                 </span>
-                <span className="font-mono tabular-nums">
-                  {fiscalYearFilter === '2569' ? '1 ต.ค. 68 – 30 ก.ย. 69' : '1 ต.ค. 69 – 30 ก.ย. 70'}
+                <span className="font-mono tabular-nums text-teal-800 font-medium">
+                  1 ต.ค. 69 – 30 ก.ย. 70
                 </span>
               </div>
               <div className="mt-3 flex items-baseline justify-between gap-2">
@@ -1071,7 +1009,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                     {formatTHB(fiscalAnalytics.summary.contractValue)}
                   </p>
                 </div>
-                <span className="text-xs text-slate-600 font-semibold tabular-nums">
+                <span className="text-xs text-teal-800 font-semibold tabular-nums">
                   {fiscalAnalytics.summary.count.toLocaleString()} สัญญา
                 </span>
               </div>
@@ -1087,12 +1025,12 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
             </div>
 
             {/* Card 2: Linked Billing Spend */}
-            <div className="bg-white p-4 rounded-lg border border-slate-200">
+            <div className="bg-gradient-to-b from-emerald-50/40 to-white p-4 rounded-lg border border-slate-200 border-t-2 border-t-emerald-600">
               <div className="flex items-center justify-between text-xs text-slate-500">
-                <span className="font-bold text-slate-900 text-sm">
+                <span className="font-bold text-emerald-950 text-sm">
                   ใช้ไปจากการวางบิล (ปีงบ {fiscalYearFilter})
                 </span>
-                <span className="font-mono tabular-nums font-semibold text-teal-700">
+                <span className="font-mono tabular-nums font-semibold text-emerald-700">
                   {fiscalAnalytics.summary.contractValue > 0
                     ? `${((fiscalAnalytics.summary.billedLinkedAmount / fiscalAnalytics.summary.contractValue) * 100).toFixed(1)}% ของสัญญา`
                     : '0%'}
@@ -1105,24 +1043,24 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                     {formatTHB(fiscalAnalytics.summary.billedLinkedAmount)}
                   </p>
                 </div>
-                <span className="text-xs text-slate-600 font-semibold tabular-nums">
+                <span className="text-xs text-emerald-800 font-semibold tabular-nums">
                   {fiscalAnalytics.summary.linkedHospitalsCount.toLocaleString()} รพ.
                 </span>
               </div>
               <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
                 <span>{fiscalAnalytics.summary.invoicesCount.toLocaleString()} ใบแจ้งหนี้</span>
-                <span className="font-mono">{fiscalAnalytics.summary.tripsCount.toLocaleString()} เที่ยวจัดส่ง</span>
+                <span className="font-mono">{fiscalAnalytics.summary.tripsCount.toLocaleString()} Transaction</span>
               </div>
             </div>
 
             {/* Card 3: Billing Source Linkage */}
-            <div className="bg-white p-4 rounded-lg border border-slate-200 flex flex-col justify-between">
+            <div className="bg-gradient-to-b from-amber-50/35 to-white p-4 rounded-lg border border-slate-200 border-t-2 border-t-amber-500 flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between text-xs text-slate-500">
                   <span className="font-bold text-slate-900 text-sm">
                     แหล่งข้อมูลเชื่อมวางบิล ปีงบ {fiscalYearFilter}
                   </span>
-                  <span className="tabular-nums font-medium">
+                  <span className="tabular-nums font-medium text-amber-800">
                     {fiscalAnalytics.summary.invoicesCount.toLocaleString()} ใบ
                   </span>
                 </div>
@@ -1158,12 +1096,14 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
           {/* Charts Row: Donut (5 cols) + Regional Fiscal Column Chart (7 cols) */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Donut Chart */}
-            <div className="lg:col-span-5 bg-white p-4 rounded-lg border border-slate-200 flex flex-col justify-between">
+            <div className="lg:col-span-5 bg-white p-4 rounded-lg border border-slate-200 border-t-2 border-t-teal-600 flex flex-col justify-between">
               <div className="space-y-4">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center justify-between gap-2 flex-wrap pb-3 border-b border-teal-100/80">
                   <div className="flex items-center gap-2">
-                    <PieChartIcon className="w-4 h-4 text-teal-700 shrink-0" />
-                    <h2 className="text-sm font-bold text-slate-900">
+                    <div className="w-7 h-7 rounded-lg bg-teal-50 text-teal-700 border border-teal-100 flex items-center justify-center shrink-0">
+                      <PieChartIcon className="w-3.5 h-3.5" />
+                    </div>
+                    <h2 className="text-sm font-bold text-teal-950">
                       สัดส่วนมูลค่าสัญญา &amp; การวางบิล (ปีงบ {fiscalYearFilter})
                     </h2>
                   </div>
@@ -1177,7 +1117,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                       }}
                       className={`px-2 py-1 rounded font-semibold transition-colors whitespace-nowrap ${
                         fiscalDonutMode === 'contract_vs_billed'
-                          ? 'bg-white text-slate-900 shadow-2xs'
+                          ? 'bg-teal-700 text-white shadow-2xs'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
@@ -1191,7 +1131,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                       }}
                       className={`px-2 py-1 rounded font-semibold transition-colors whitespace-nowrap ${
                         fiscalDonutMode === 'billing_source'
-                          ? 'bg-white text-slate-900 shadow-2xs'
+                          ? 'bg-teal-700 text-white shadow-2xs'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
@@ -1299,12 +1239,14 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
             </div>
 
             {/* Regional Bar Chart */}
-            <div className="lg:col-span-7 bg-white p-4 rounded-lg border border-slate-200 flex flex-col justify-between">
+            <div className="lg:col-span-7 bg-white p-4 rounded-lg border border-slate-200 border-t-2 border-t-teal-600 flex flex-col justify-between">
               <div className="space-y-4">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center justify-between gap-2 flex-wrap pb-3 border-b border-teal-100/80">
                   <div className="flex items-center gap-2">
-                    <BarChart3 className="w-4 h-4 text-teal-700 shrink-0" />
-                    <h2 className="text-sm font-bold text-slate-900">
+                    <div className="w-7 h-7 rounded-lg bg-teal-50 text-teal-700 border border-teal-100 flex items-center justify-center shrink-0">
+                      <BarChart3 className="w-3.5 h-3.5" />
+                    </div>
+                    <h2 className="text-sm font-bold text-teal-950">
                       แผนภูมิเปรียบเทียบรายภูมิภาค ปีงบ {fiscalYearFilter} (ล้านบาท)
                     </h2>
                   </div>
@@ -1315,7 +1257,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                       onClick={() => setFiscalBarMode('contract_vs_billed')}
                       className={`px-2.5 py-1 rounded font-semibold transition-colors whitespace-nowrap ${
                         fiscalBarMode === 'contract_vs_billed'
-                          ? 'bg-white text-slate-900 shadow-2xs'
+                          ? 'bg-teal-700 text-white shadow-2xs'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
@@ -1326,7 +1268,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                       onClick={() => setFiscalBarMode('billing_source')}
                       className={`px-2.5 py-1 rounded font-semibold transition-colors whitespace-nowrap ${
                         fiscalBarMode === 'billing_source'
-                          ? 'bg-white text-slate-900 shadow-2xs'
+                          ? 'bg-teal-700 text-white shadow-2xs'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
@@ -1480,10 +1422,10 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
 
           {/* Billing-Linked Detail Table (shown when focusing Fiscal tab) */}
           {activeTab === 'fiscal' && (
-          <div className="bg-white p-4 rounded-lg border border-slate-200 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="bg-white p-4 rounded-lg border border-slate-200 border-t-2 border-t-teal-600 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-teal-100/80">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">
+                <h3 className="text-sm font-bold text-teal-950">
                   รายละเอียดมูลค่าสัญญา &amp; การเชื่อมยอดวางบิลรายโรงพยาบาล
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
@@ -1515,7 +1457,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                     }}
                     className={`px-2.5 py-1 rounded font-semibold ${
                       fiscalBillingHealth === 'all'
-                        ? 'bg-white text-slate-900 shadow-2xs'
+                        ? 'bg-teal-700 text-white shadow-2xs'
                         : 'text-slate-600'
                     }`}
                   >
@@ -1529,7 +1471,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                     }}
                     className={`px-2.5 py-1 rounded font-semibold ${
                       fiscalBillingHealth === 'linked'
-                        ? 'bg-white text-slate-900 shadow-2xs'
+                        ? 'bg-teal-700 text-white shadow-2xs'
                         : 'text-slate-600'
                     }`}
                   >
@@ -1543,7 +1485,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                     }}
                     className={`px-2.5 py-1 rounded font-semibold ${
                       fiscalBillingHealth === 'high_spend'
-                        ? 'bg-white text-slate-900 shadow-2xs'
+                        ? 'bg-amber-600 text-white shadow-2xs'
                         : 'text-slate-600'
                     }`}
                   >
@@ -1555,7 +1497,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
 
             <div className="overflow-x-auto border border-slate-200 rounded-lg">
               <table className="w-full text-xs text-left">
-                <thead className="bg-slate-50 text-[11px] text-slate-500 border-b border-slate-200">
+                <thead className="bg-teal-50/55 text-[11px] text-teal-950 border-b border-teal-100">
                   <tr>
                     <th className="py-2.5 px-3 font-semibold">โรงพยาบาล / เลขสัญญา</th>
                     <th className="py-2.5 px-3 font-semibold text-center">ปีงบ</th>
@@ -1590,7 +1532,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                         </td>
                         <td className="py-2.5 px-3">
                           <div className="text-slate-800 font-medium tabular-nums">
-                            {row.billsCount} ใบ ({row.trips.toLocaleString()} เที่ยว)
+                            {row.billsCount} ใบ ({row.trips.toLocaleString()} Transaction)
                           </div>
                           <div className="text-[11px] text-slate-500 font-mono">
                             {row.latestBill
@@ -1680,17 +1622,19 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
       {(activeTab === 'all' || activeTab === 'procurement') && (
         <div className="space-y-4">
           {activeTab === 'all' && (
-            <div className="flex items-center justify-between pt-2">
-              <div className="flex items-center gap-2">
-                <FileText className="w-4 h-4 text-sky-700" />
-                <h2 className="text-sm font-bold text-slate-900">
+            <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg bg-gradient-to-r from-sky-50/90 via-sky-50/40 to-white border border-sky-200/70">
+              <div className="flex items-center gap-2.5">
+                <div className="w-7 h-7 rounded-lg bg-sky-700 text-white flex items-center justify-center shrink-0">
+                  <FileText className="w-4 h-4" />
+                </div>
+                <h2 className="text-sm font-bold text-sky-950">
                   2. แดชบอร์ดใบสั่งจ้าง (PO) &amp; บันทึกข้อความ (ปีงบ {fiscalYearFilter})
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={() => setActiveTab('procurement')}
-                className="text-xs font-semibold text-sky-700 hover:text-sky-900 flex items-center gap-0.5"
+                className="text-xs font-semibold text-sky-800 hover:text-sky-950 flex items-center gap-0.5 whitespace-nowrap shrink-0"
               >
                 <span>เปิดทะเบียน PO &amp; บันทึกข้อความ</span>
                 <ChevronRight className="w-3.5 h-3.5" />
@@ -1699,10 +1643,12 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
           )}
           {/* 4 KPI Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white p-4 rounded-lg border border-slate-200">
+            <div className="bg-gradient-to-b from-sky-50/40 to-white p-4 rounded-lg border border-slate-200 border-t-2 border-t-sky-600">
               <div className="flex items-center justify-between text-xs text-slate-500">
-                <span className="font-semibold text-slate-700">ใบสั่งจ้าง (PO) ทั้งหมด</span>
-                <Receipt className="w-4 h-4 text-sky-600" />
+                <span className="font-semibold text-sky-950">ใบสั่งจ้าง (PO) ทั้งหมด</span>
+                <div className="w-6 h-6 rounded-md bg-sky-50 text-sky-700 flex items-center justify-center">
+                  <Receipt className="w-3.5 h-3.5" />
+                </div>
               </div>
               <div className="mt-2 text-2xl font-bold text-slate-900 font-mono tabular-nums">
                 {procurementAnalytics.poCount.toLocaleString()}{' '}
@@ -1713,10 +1659,12 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
               </p>
             </div>
 
-            <div className="bg-white p-4 rounded-lg border border-slate-200">
+            <div className="bg-gradient-to-b from-emerald-50/40 to-white p-4 rounded-lg border border-slate-200 border-t-2 border-t-emerald-600">
               <div className="flex items-center justify-between text-xs text-slate-500">
-                <span className="font-semibold text-slate-700">PO ออกแล้ว &amp; เบิกตามงวด</span>
-                <ClipboardCheck className="w-4 h-4 text-emerald-600" />
+                <span className="font-semibold text-emerald-950">PO ออกแล้ว &amp; เบิกตามงวด</span>
+                <div className="w-6 h-6 rounded-md bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                  <ClipboardCheck className="w-3.5 h-3.5" />
+                </div>
               </div>
               <div className="mt-2 text-2xl font-bold text-emerald-700 font-mono tabular-nums">
                 {(
@@ -1731,10 +1679,12 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
               </p>
             </div>
 
-            <div className="bg-white p-4 rounded-lg border border-slate-200">
+            <div className="bg-gradient-to-b from-amber-50/40 to-white p-4 rounded-lg border border-slate-200 border-t-2 border-t-amber-500">
               <div className="flex items-center justify-between text-xs text-slate-500">
-                <span className="font-semibold text-slate-700">บันทึกข้อความ (Memo)</span>
-                <FileText className="w-4 h-4 text-amber-600" />
+                <span className="font-semibold text-amber-950">บันทึกข้อความ (Memo)</span>
+                <div className="w-6 h-6 rounded-md bg-amber-50 text-amber-700 flex items-center justify-center">
+                  <FileText className="w-3.5 h-3.5" />
+                </div>
               </div>
               <div className="mt-2 text-2xl font-bold text-slate-900 font-mono tabular-nums">
                 {procurementAnalytics.memoCount.toLocaleString()}{' '}
@@ -1745,10 +1695,12 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
               </p>
             </div>
 
-            <div className="bg-white p-4 rounded-lg border border-slate-200">
+            <div className="bg-gradient-to-b from-teal-50/35 to-white p-4 rounded-lg border border-slate-200 border-t-2 border-t-teal-600">
               <div className="flex items-center justify-between text-xs text-slate-500">
-                <span className="font-semibold text-slate-700">รออนุมัติ / รอลงนาม (PO+Memo)</span>
-                <CheckCircle2 className="w-4 h-4 text-slate-500" />
+                <span className="font-semibold text-slate-800">รออนุมัติ / รอลงนาม (PO+Memo)</span>
+                <div className="w-6 h-6 rounded-md bg-teal-50 text-teal-700 flex items-center justify-center">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                </div>
               </div>
               <div className="mt-2 text-2xl font-bold text-amber-600 font-mono tabular-nums">
                 {(
@@ -1767,12 +1719,14 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
           {/* Charts Row */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Donut Chart */}
-            <div className="lg:col-span-5 bg-white p-4 rounded-lg border border-slate-200 flex flex-col justify-between">
+            <div className="lg:col-span-5 bg-white p-4 rounded-lg border border-slate-200 border-t-2 border-t-sky-600 flex flex-col justify-between">
               <div className="space-y-4">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center justify-between gap-2 flex-wrap pb-3 border-b border-sky-100/80">
                   <div className="flex items-center gap-2">
-                    <PieChartIcon className="w-4 h-4 text-sky-700 shrink-0" />
-                    <h2 className="text-sm font-bold text-slate-900">
+                    <div className="w-7 h-7 rounded-lg bg-sky-50 text-sky-700 border border-sky-100 flex items-center justify-center shrink-0">
+                      <PieChartIcon className="w-3.5 h-3.5" />
+                    </div>
+                    <h2 className="text-sm font-bold text-sky-950">
                       สัดส่วนใบสั่งจ้าง &amp; บันทึกข้อความ
                     </h2>
                   </div>
@@ -1786,7 +1740,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                       }}
                       className={`px-2 py-1 rounded font-semibold whitespace-nowrap ${
                         procDonutMode === 'kind'
-                          ? 'bg-white text-slate-900 shadow-2xs'
+                          ? 'bg-sky-700 text-white shadow-2xs'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
@@ -1800,7 +1754,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                       }}
                       className={`px-2 py-1 rounded font-semibold whitespace-nowrap ${
                         procDonutMode === 'po_status'
-                          ? 'bg-white text-slate-900 shadow-2xs'
+                          ? 'bg-sky-700 text-white shadow-2xs'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
@@ -1904,12 +1858,14 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
             </div>
 
             {/* Regional Bar Chart: PO vs Memo */}
-            <div className="lg:col-span-7 bg-white p-4 rounded-lg border border-slate-200 flex flex-col justify-between">
+            <div className="lg:col-span-7 bg-white p-4 rounded-lg border border-slate-200 border-t-2 border-t-sky-600 flex flex-col justify-between">
               <div className="space-y-4">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center justify-between gap-2 flex-wrap pb-3 border-b border-sky-100/80">
                   <div className="flex items-center gap-2">
-                    <BarChart3 className="w-4 h-4 text-sky-700 shrink-0" />
-                    <h2 className="text-sm font-bold text-slate-900">
+                    <div className="w-7 h-7 rounded-lg bg-sky-50 text-sky-700 border border-sky-100 flex items-center justify-center shrink-0">
+                      <BarChart3 className="w-3.5 h-3.5" />
+                    </div>
+                    <h2 className="text-sm font-bold text-sky-950">
                       มูลค่าใบสั่งจ้าง (PO) เทียบกับ บันทึกข้อความ รายภูมิภาค (ล้านบาท)
                     </h2>
                   </div>
@@ -2029,9 +1985,9 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
 
           {/* PO & Memo Register Table (shown when focusing Procurement tab) */}
           {activeTab === 'procurement' && (
-          <div className="bg-white p-4 rounded-lg border border-slate-200 space-y-4">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <h3 className="text-sm font-bold text-slate-900">
+          <div className="bg-white p-4 rounded-lg border border-slate-200 border-t-2 border-t-sky-600 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-sky-100/80">
+              <h3 className="text-sm font-bold text-sky-950">
                 ทะเบียนใบสั่งจ้าง (PO) และบันทึกข้อความ
               </h3>
 
@@ -2058,7 +2014,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                       setProcPage(1);
                     }}
                     className={`px-2.5 py-1 rounded font-semibold ${
-                      procDocFilter === 'all' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                      procDocFilter === 'all' ? 'bg-sky-700 text-white shadow-2xs' : 'text-slate-600'
                     }`}
                   >
                     ทั้งหมด
@@ -2070,7 +2026,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                       setProcPage(1);
                     }}
                     className={`px-2.5 py-1 rounded font-semibold ${
-                      procDocFilter === 'po' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                      procDocFilter === 'po' ? 'bg-sky-700 text-white shadow-2xs' : 'text-slate-600'
                     }`}
                   >
                     ใบสั่งจ้าง (PO)
@@ -2082,7 +2038,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                       setProcPage(1);
                     }}
                     className={`px-2.5 py-1 rounded font-semibold ${
-                      procDocFilter === 'memo' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                      procDocFilter === 'memo' ? 'bg-amber-600 text-white shadow-2xs' : 'text-slate-600'
                     }`}
                   >
                     บันทึกข้อความ
@@ -2110,7 +2066,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
 
             <div className="overflow-x-auto border border-slate-200 rounded-lg">
               <table className="w-full text-xs text-left">
-                <thead className="bg-slate-50 text-[11px] text-slate-500 border-b border-slate-200">
+                <thead className="bg-sky-50/55 text-[11px] text-sky-950 border-b border-sky-100">
                   <tr>
                     <th className="py-2.5 px-3 font-semibold">ประเภทเอกสาร</th>
                     <th className="py-2.5 px-3 font-semibold">เลขที่เอกสาร / วันที่</th>
@@ -2230,17 +2186,19 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
       {(activeTab === 'all' || activeTab === 'service_status') && (
         <div className="space-y-4">
           {activeTab === 'all' && (
-            <div className="flex items-center justify-between pt-2">
-              <div className="flex items-center gap-2">
-                <Building2 className="w-4 h-4 text-emerald-700" />
-                <h2 className="text-sm font-bold text-slate-900">
+            <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg bg-gradient-to-r from-emerald-50/90 via-emerald-50/40 to-white border border-emerald-200/70">
+              <div className="flex items-center gap-2.5">
+                <div className="w-7 h-7 rounded-lg bg-emerald-700 text-white flex items-center justify-center shrink-0">
+                  <Building2 className="w-4 h-4" />
+                </div>
+                <h2 className="text-sm font-bold text-emerald-950">
                   3. แดชบอร์ดจำนวน รพ. ที่ใช้งาน &amp; ยกเลิกบริการ (ปีงบ {fiscalYearFilter})
                 </h2>
               </div>
               <button
                 type="button"
                 onClick={() => setActiveTab('service_status')}
-                className="text-xs font-semibold text-emerald-700 hover:text-emerald-900 flex items-center gap-0.5"
+                className="text-xs font-semibold text-emerald-800 hover:text-emerald-950 flex items-center gap-0.5 whitespace-nowrap shrink-0"
               >
                 <span>เปิดรายชื่อ รพ. ใช้งาน &amp; ยกเลิก</span>
                 <ChevronRight className="w-3.5 h-3.5" />
@@ -2249,10 +2207,12 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
           )}
           {/* 4 KPI Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white p-4 rounded-lg border border-slate-200">
+            <div className="bg-gradient-to-b from-teal-50/35 to-white p-4 rounded-lg border border-slate-200 border-t-2 border-t-teal-600">
               <div className="flex items-center justify-between text-xs text-slate-500">
-                <span className="font-semibold text-slate-700">รพ. ในระบบทั้งหมด</span>
-                <Building2 className="w-4 h-4 text-slate-500" />
+                <span className="font-semibold text-slate-800">รพ. ในระบบทั้งหมด</span>
+                <div className="w-6 h-6 rounded-md bg-teal-50 text-teal-700 flex items-center justify-center">
+                  <Building2 className="w-3.5 h-3.5" />
+                </div>
               </div>
               <div className="mt-2 text-2xl font-bold text-slate-900 font-mono tabular-nums">
                 {serviceAnalytics.totalCount.toLocaleString()}{' '}
@@ -2263,10 +2223,12 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
               </p>
             </div>
 
-            <div className="bg-white p-4 rounded-lg border border-emerald-200">
+            <div className="bg-gradient-to-b from-emerald-50/45 to-white p-4 rounded-lg border border-emerald-200 border-t-2 border-t-emerald-600">
               <div className="flex items-center justify-between text-xs text-slate-500">
-                <span className="font-semibold text-emerald-800">รพ. ที่ใช้งานอยู่ (Active)</span>
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                <span className="font-semibold text-emerald-900">รพ. ที่ใช้งานอยู่ (Active)</span>
+                <div className="w-6 h-6 rounded-md bg-emerald-100/70 text-emerald-700 flex items-center justify-center">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                </div>
               </div>
               <div className="mt-2 text-2xl font-bold text-emerald-700 font-mono tabular-nums">
                 {serviceAnalytics.activeTotal.toLocaleString()}{' '}
@@ -2277,10 +2239,12 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
               </p>
             </div>
 
-            <div className="bg-white p-4 rounded-lg border border-amber-200">
+            <div className="bg-gradient-to-b from-amber-50/45 to-white p-4 rounded-lg border border-amber-200 border-t-2 border-t-amber-500">
               <div className="flex items-center justify-between text-xs text-slate-500">
-                <span className="font-semibold text-amber-800">ใช้งาน (ใกล้หมดอายุ &le;60 วัน)</span>
-                <CalendarRange className="w-4 h-4 text-amber-600" />
+                <span className="font-semibold text-amber-900">ใช้งาน (ใกล้หมดอายุ &le;60 วัน)</span>
+                <div className="w-6 h-6 rounded-md bg-amber-100/70 text-amber-700 flex items-center justify-center">
+                  <CalendarRange className="w-3.5 h-3.5" />
+                </div>
               </div>
               <div className="mt-2 text-2xl font-bold text-amber-700 font-mono tabular-nums">
                 {serviceAnalytics.activeExpiring.toLocaleString()}{' '}
@@ -2291,10 +2255,12 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
               </p>
             </div>
 
-            <div className="bg-white p-4 rounded-lg border border-rose-200">
+            <div className="bg-gradient-to-b from-rose-50/45 to-white p-4 rounded-lg border border-rose-200 border-t-2 border-t-rose-500">
               <div className="flex items-center justify-between text-xs text-slate-500">
-                <span className="font-semibold text-rose-800">ยกเลิกบริการ / สิ้นสุดสัญญา</span>
-                <XCircle className="w-4 h-4 text-rose-600" />
+                <span className="font-semibold text-rose-900">ยกเลิกบริการ / สิ้นสุดสัญญา</span>
+                <div className="w-6 h-6 rounded-md bg-rose-100/70 text-rose-700 flex items-center justify-center">
+                  <XCircle className="w-3.5 h-3.5" />
+                </div>
               </div>
               <div className="mt-2 text-2xl font-bold text-rose-600 font-mono tabular-nums">
                 {serviceAnalytics.cancelledTotal.toLocaleString()}{' '}
@@ -2309,12 +2275,14 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
           {/* Charts Row */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Donut Chart */}
-            <div className="lg:col-span-5 bg-white p-4 rounded-lg border border-slate-200 flex flex-col justify-between">
+            <div className="lg:col-span-5 bg-white p-4 rounded-lg border border-slate-200 border-t-2 border-t-emerald-600 flex flex-col justify-between">
               <div className="space-y-4">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center justify-between gap-2 flex-wrap pb-3 border-b border-emerald-100/80">
                   <div className="flex items-center gap-2">
-                    <PieChartIcon className="w-4 h-4 text-emerald-700 shrink-0" />
-                    <h2 className="text-sm font-bold text-slate-900">
+                    <div className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-100 flex items-center justify-center shrink-0">
+                      <PieChartIcon className="w-3.5 h-3.5" />
+                    </div>
+                    <h2 className="text-sm font-bold text-emerald-950">
                       สัดส่วน รพ. ใช้งาน &amp; ยกเลิกบริการ
                     </h2>
                   </div>
@@ -2328,7 +2296,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                       }}
                       className={`px-2 py-1 rounded font-semibold whitespace-nowrap ${
                         serviceDonutMode === 'status'
-                          ? 'bg-white text-slate-900 shadow-2xs'
+                          ? 'bg-emerald-700 text-white shadow-2xs'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
@@ -2342,7 +2310,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                       }}
                       className={`px-2 py-1 rounded font-semibold whitespace-nowrap ${
                         serviceDonutMode === 'reason'
-                          ? 'bg-white text-slate-900 shadow-2xs'
+                          ? 'bg-emerald-700 text-white shadow-2xs'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
@@ -2452,12 +2420,14 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
             </div>
 
             {/* Regional Bar Chart: Active vs Cancelled */}
-            <div className="lg:col-span-7 bg-white p-4 rounded-lg border border-slate-200 flex flex-col justify-between">
+            <div className="lg:col-span-7 bg-white p-4 rounded-lg border border-slate-200 border-t-2 border-t-emerald-600 flex flex-col justify-between">
               <div className="space-y-4">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center justify-between gap-2 flex-wrap pb-3 border-b border-emerald-100/80">
                   <div className="flex items-center gap-2">
-                    <BarChart3 className="w-4 h-4 text-emerald-700 shrink-0" />
-                    <h2 className="text-sm font-bold text-slate-900">
+                    <div className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-100 flex items-center justify-center shrink-0">
+                      <BarChart3 className="w-3.5 h-3.5" />
+                    </div>
+                    <h2 className="text-sm font-bold text-emerald-950">
                       จำนวน รพ. ใช้งาน vs ยกเลิกบริการ รายภูมิภาค
                     </h2>
                   </div>
@@ -2577,9 +2547,9 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
 
           {/* Hospital Active/Cancelled Table (shown when focusing Service Status tab) */}
           {activeTab === 'service_status' && (
-          <div className="bg-white p-4 rounded-lg border border-slate-200 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <h3 className="text-sm font-bold text-slate-900">
+          <div className="bg-white p-4 rounded-lg border border-slate-200 border-t-2 border-t-emerald-600 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-emerald-100/80">
+              <h3 className="text-sm font-bold text-emerald-950">
                 รายชื่อโรงพยาบาลแยกตามสถานะการให้บริการ
               </h3>
 
@@ -2607,7 +2577,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                     }}
                     className={`px-2.5 py-1 rounded font-semibold ${
                       serviceStatusFilter === 'all'
-                        ? 'bg-white text-slate-900 shadow-2xs'
+                        ? 'bg-teal-700 text-white shadow-2xs'
                         : 'text-slate-600'
                     }`}
                   >
@@ -2621,7 +2591,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                     }}
                     className={`px-2.5 py-1 rounded font-semibold ${
                       serviceStatusFilter === 'active'
-                        ? 'bg-white text-emerald-700 shadow-2xs'
+                        ? 'bg-emerald-700 text-white shadow-2xs'
                         : 'text-slate-600'
                     }`}
                   >
@@ -2635,7 +2605,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                     }}
                     className={`px-2.5 py-1 rounded font-semibold ${
                       serviceStatusFilter === 'cancelled'
-                        ? 'bg-white text-rose-700 shadow-2xs'
+                        ? 'bg-rose-600 text-white shadow-2xs'
                         : 'text-slate-600'
                     }`}
                   >
@@ -2647,7 +2617,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
 
             <div className="overflow-x-auto border border-slate-200 rounded-lg">
               <table className="w-full text-xs text-left">
-                <thead className="bg-slate-50 text-[11px] text-slate-500 border-b border-slate-200">
+                <thead className="bg-emerald-50/55 text-[11px] text-emerald-950 border-b border-emerald-100">
                   <tr>
                     <th className="py-2.5 px-3 font-semibold">โรงพยาบาล / H-Code</th>
                     <th className="py-2.5 px-3 font-semibold">ภูมิภาค &amp; จังหวัด</th>

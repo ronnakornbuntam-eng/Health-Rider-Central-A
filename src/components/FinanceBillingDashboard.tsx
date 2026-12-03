@@ -21,6 +21,7 @@ import {
   AuditLogEntry,
   RoleConfig,
   formatTableHospitalName,
+  enrichHospitalAnalytics,
 } from '../data/contractsData';
 
 interface FinanceBillingDashboardProps {
@@ -374,24 +375,27 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
           },
     };
 
-    const updatedHospital: HospitalContract = {
-      ...selectedManualHospital,
-      spentBudget: newSpent,
-      remainingBudget: newRemaining,
-      spentPercent: newSpentPercent,
-      statusRisk: isMonthly
-        ? selectedManualHospital.statusRisk
-        : newRemaining < 0
-        ? 'over_budget'
-        : newSpentPercent >= 90
-        ? 'critical'
-        : newSpentPercent >= 80
-        ? 'warning'
-        : 'normal',
-      monthlyBillings: [newRecord, ...(selectedManualHospital.monthlyBillings || [])],
-      auditLogs: [auditEntry, ...(selectedManualHospital.auditLogs || [])],
-      lastUpdated: 'เพิ่งอัปเดตเมื่อสักครู่',
-    };
+    const updatedHospital = enrichHospitalAnalytics(
+      {
+        ...selectedManualHospital,
+        spentBudget: isMonthly ? selectedManualHospital.spentBudget + amountNum : newSpent,
+        remainingBudget: newRemaining,
+        spentPercent: newSpentPercent,
+        statusRisk: isMonthly
+          ? selectedManualHospital.statusRisk
+          : newRemaining < 0
+          ? 'over_budget'
+          : newSpentPercent >= 90
+          ? 'critical'
+          : newSpentPercent >= 80
+          ? 'warning'
+          : 'normal',
+        monthlyBillings: [newRecord, ...(selectedManualHospital.monthlyBillings || [])],
+        auditLogs: [auditEntry, ...(selectedManualHospital.auditLogs || [])],
+        lastUpdated: 'เพิ่งอัปเดตเมื่อสักครู่',
+      },
+      0
+    );
 
     onApplyBillingRecord(
       updatedHospital,
@@ -418,7 +422,7 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
         },${isMonthly ? 0 : h.spentPercent},${isMonthly ? 0 : h.estimatedRunoutDays}\n`;
       });
     } else {
-      csv += 'รอบบิล,วันที่วางบิล,เลขที่ใบแจ้งหนี้,H-Code,โรงพยาบาล,ภูมิภาค,รูปแบบสัญญา,จำนวนเที่ยว,ยอดวางบิล(บาท),แหล่งที่มา,ผู้บันทึก,สถานะ\n';
+      csv += 'รอบบิล,วันที่วางบิล,เลขที่ใบแจ้งหนี้,H-Code,โรงพยาบาล,ภูมิภาค,รูปแบบสัญญา,จำนวน Transaction,ยอดวางบิล(บาท),แหล่งที่มา,ผู้บันทึก,สถานะ\n';
       filteredBillingRows.forEach(({ bill, hospital }) => {
         const isMonthly = hospital.contractBillingType === 'monthly_billing';
         csv += `"${bill.month}","${bill.billingDate}","${bill.invoiceNumber}","${hospital.hcode}","${
@@ -561,7 +565,7 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
             {formatMillionTHB(summary.invoiceTotalAmount)}
           </div>
           <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
-            {summary.invoiceCount.toLocaleString()} บิล · {summary.invoiceTotalTrips.toLocaleString()} เที่ยว
+            {summary.invoiceCount.toLocaleString()} บิล · {summary.invoiceTotalTrips.toLocaleString()} Transaction
           </div>
         </div>
       </div>
@@ -1024,7 +1028,7 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
                   <strong className="text-slate-900 font-mono">
                     {filteredBillingTotals.trips.toLocaleString()}
                   </strong>{' '}
-                  เที่ยว
+                  Transaction
                 </span>
               </div>
 
@@ -1055,7 +1059,7 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
                     <th className="py-3 px-3.5 whitespace-nowrap">รอบบิล / วันที่</th>
                     <th className="py-3 px-3 whitespace-nowrap">เลขที่ใบแจ้งหนี้</th>
                     <th className="py-3 px-3 whitespace-nowrap">โรงพยาบาล</th>
-                    <th className="py-3 px-3 text-right whitespace-nowrap">เที่ยวจัดส่ง</th>
+                    <th className="py-3 px-3 text-right whitespace-nowrap">จำนวน Transaction</th>
                     <th className="py-3 px-3 text-right whitespace-nowrap">ยอดวางบิล</th>
                     <th className="py-3 px-3 whitespace-nowrap">ผลต่อวงเงิน</th>
                     <th className="py-3 px-3 whitespace-nowrap">แหล่งที่มา / ผู้บันทึก</th>
@@ -1303,7 +1307,7 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
                   />
                 </div>
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">จำนวนเที่ยวจัดส่ง</label>
+                  <label className="font-semibold text-slate-700 block mb-1">จำนวน Transaction</label>
                   <input
                     type="number"
                     min={0}

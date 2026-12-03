@@ -170,19 +170,13 @@ export function computeQuotationPricing(
   const vatNum = 0;
   const grandTotalNum = subtotalNum;
 
-  const budgetRaw = parseSafeNumber(data.budgetLimit);
-  const budgetLimitNum =
-    data.budgetLimit.trim() !== '' && Number.isFinite(budgetRaw) && budgetRaw >= 0
-      ? Math.round(budgetRaw * 100) / 100
-      : null;
-
   return {
     qtyNum,
     unitPriceNum,
     subtotalNum,
     vatNum,
     grandTotalNum,
-    budgetLimitNum,
+    budgetLimitNum: null,
     thaiBahtText: numberToThaiBahtText(grandTotalNum),
   };
 }
@@ -345,13 +339,6 @@ export function validateQuotationData(data: QuotationFormData): {
     const manualSub = parseSafeNumber(data.manualSubtotal);
     if (!Number.isFinite(manualSub) || manualSub < 0) {
       errors.manualSubtotal = 'ราคารวมต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป';
-    }
-  }
-
-  if (data.budgetLimit.trim() !== '') {
-    const budget = parseSafeNumber(data.budgetLimit);
-    if (!Number.isFinite(budget) || budget < 0) {
-      errors.budgetLimit = 'วงเงินต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป';
     }
   }
 
@@ -733,26 +720,8 @@ export async function generateQuotationPdfBytes(
     });
   }
 
-  // Optional วงเงิน (Budget Cap) sub-row cleanly below contractTypeText at y = 1364.19
+  // Mask optional budget row area in PDF template
   page.drawRectangle({ x: 270, y: 1350, width: 800, height: 24, color: WHITE });
-  if (pricing.budgetLimitNum !== null && pricing.budgetLimitNum > 0) {
-    page.drawText('วงเงินสัญญา / งบประมาณ :', {
-      x: 275.15,
-      y: 1363.8,
-      size: 18.15,
-      font: boldFont,
-      color: TEXT_DARK,
-    });
-    const budgetStr = `${formatThaiCurrency(pricing.budgetLimitNum)} บาท`;
-    const budgetSize = fitTextFontSize(budgetStr, regularFont, 355, 18.15, 12);
-    page.drawText(budgetStr, {
-      x: 712.14,
-      y: 1364.1,
-      size: budgetSize,
-      font: regularFont,
-      color: TEXT_DARK,
-    });
-  }
 
   // Quantity Cell (Col 3: x 1074.21..1170.24, y 1478.98)
   page.drawRectangle({ x: 1076, y: 1470, width: 92, height: 26, color: WHITE });

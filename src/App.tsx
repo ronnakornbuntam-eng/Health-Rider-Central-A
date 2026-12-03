@@ -25,7 +25,6 @@ import { ContractAnalyticsDashboard, AnalyticsTab } from './components/ContractA
 import { QuotationGeneratorDashboard } from './components/QuotationGeneratorDashboard';
 import { CentralRequestsHub } from './components/CentralRequestsHub';
 import {
-  INITIAL_HOSPITALS,
   ROLES_CONFIG,
   SELECTABLE_ROLES,
   RoleConfig,
@@ -40,7 +39,6 @@ import {
   getRegionScopeFromRole,
   enrichHospitalAnalytics,
 } from './data/contractsData';
-import { generate927Hospitals } from './data/hospitalsGenerator';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   auth,
@@ -52,7 +50,7 @@ import {
   subscribeQuotations,
 } from './firebase';
 
-const STORAGE_KEY = 'healthrider_hospitals_data_v4';
+const STORAGE_KEY = 'healthrider_hospitals_data_v5';
 const PENDING_KEY = 'healthrider_pending_requests_v4';
 const DOC_REQUESTS_KEY = 'medicomm_doc_requests_v1';
 const AUTH_ROLE_KEY = 'healthrider_auth_role_v3';
@@ -80,15 +78,15 @@ export default function App() {
     currentRole.isCentralAdmin ? 'central_inbox' : 'command'
   );
   const [analyticsInitialTab, setAnalyticsInitialTab] = useState<AnalyticsTab>('all');
-  const [selectedFiscalYear, setSelectedFiscalYear] = useState<'2569' | '2570'>('2569');
+  const [selectedFiscalYear, setSelectedFiscalYear] = useState<'2570'>('2570');
   
-  // Initialize hospitals (927 hospitals) from localStorage or generator
+  // Initialize hospitals from localStorage (starts clean at 0 ready for Excel import)
   const [hospitals, setHospitals] = useState<HospitalContract[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length >= 800) {
+        if (Array.isArray(parsed)) {
           return parsed.map((h: HospitalContract, idx: number) =>
             enrichHospitalAnalytics(
               {
@@ -105,7 +103,7 @@ export default function App() {
     } catch (e) {
       console.warn('Could not read hospitals from localStorage', e);
     }
-    return generate927Hospitals(INITIAL_HOSPITALS);
+    return [];
   });
 
   // Initialize pending change requests
@@ -326,26 +324,60 @@ export default function App() {
     let updatedCount = 0;
     let addedCount = 0;
     const newOnes: HospitalContract[] = [];
+    const newByHcode = new Map<string, number>();
+    const newByCusCode = new Map<string, number>();
 
-    importedHospitals.forEach((item) => {
+    importedHospitals.forEach((rawItem, idx) => {
+      const item = enrichHospitalAnalytics(rawItem, idx);
+      const hcKey = item.hcode ? item.hcode.trim().toLowerCase() : '';
+      const cusKey = item.cusCode ? item.cusCode.trim().toLowerCase() : '';
+
       const existingIdx =
         byId.get(item.id) ??
-        (item.hcode ? byHcode.get(item.hcode.trim().toLowerCase()) : undefined) ??
-        (item.cusCode ? byCusCode.get(item.cusCode.trim().toLowerCase()) : undefined);
+        (hcKey ? byHcode.get(hcKey) : undefined) ??
+        (cusKey ? byCusCode.get(cusKey) : undefined);
 
       if (existingIdx !== undefined && existingIdx >= 0) {
         nextList[existingIdx] = item;
         updatedCount++;
       } else {
-        newOnes.push(item);
-        addedCount++;
+        const dupNewIdx =
+          (hcKey ? newByHcode.get(hcKey) : undefined) ??
+          (cusKey ? newByCusCode.get(cusKey) : undefined);
+        if (dupNewIdx !== undefined && dupNewIdx >= 0) {
+          newOnes[dupNewIdx] = item;
+        } else {
+          const newIdx = newOnes.length;
+          newOnes.push(item);
+          if (hcKey) newByHcode.set(hcKey, newIdx);
+          if (cusKey) newByCusCode.set(cusKey, newIdx);
+          addedCount++;
+        }
       }
     });
 
     setHospitals([...newOnes, ...nextList]);
+    const now = new Date();
+    const thaiMonths = [
+      'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
+      'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.',
+    ];
+    setLastUpdated(
+      `${now.getDate()} ${thaiMonths[now.getMonth()]} ${now.getFullYear() + 543} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')} น.`
+    );
     triggerToast(
       `นำเข้า Excel สำเร็จ (เพิ่มใหม่ ${addedCount} แห่ง · อัปเดต ${updatedCount} แห่ง)`
     );
+  };
+
+  const handleClearAllHospitals = () => {
+    if (!currentRole.canImport) {
+      triggerToast('เฉพาะ Admin ส่วนกลางเท่านั้นที่ล้างข้อมูลทะเบียนได้');
+      return;
+    }
+    setHospitals([]);
+    setSelectedHospital(null);
+    triggerToast('ลบข้อมูลโรงพยาบาลทั้งหมดเหลือ 0 แห่งแล้ว พร้อมนำเข้าไฟล์ Excel ใหม่');
   };
 
   const handleRoleChange = (newRole: RoleConfig) => {
@@ -415,26 +447,27 @@ export default function App() {
   };
 
   // 1. Direct Save: ONLY for Central Admin
-  const handleDirectSave = (savedHospital: HospitalContract, auditEntry: AuditLogEntry) => {
+  const handleDirectSave = (savedHospital: HospitalContract, _auditEntry: AuditLogEntry) => {
+    const normalizedHospital = enrichHospitalAnalytics(savedHospital, 0);
     setHospitals((prev) => {
-      const existingIdx = prev.findIndex((h) => h.id === savedHospital.id);
+      const existingIdx = prev.findIndex((h) => h.id === normalizedHospital.id);
       if (existingIdx >= 0) {
         const copy = [...prev];
-        copy[existingIdx] = savedHospital;
+        copy[existingIdx] = normalizedHospital;
         return copy;
       } else {
-        return [savedHospital, ...prev];
+        return [normalizedHospital, ...prev];
       }
     });
 
     setEditingHospital(null);
     setIsAddingHospital(false);
 
-    if (selectedHospital && selectedHospital.id === savedHospital.id) {
-      setSelectedHospital(savedHospital);
+    if (selectedHospital && selectedHospital.id === normalizedHospital.id) {
+      setSelectedHospital(normalizedHospital);
     }
 
-    triggerToast(`บันทึกข้อมูล ${savedHospital.name} สำเร็จ`);
+    triggerToast(`บันทึกข้อมูล ${normalizedHospital.name} สำเร็จ`);
   };
 
   // 2. Submit for Review: For Regional AMs
@@ -470,11 +503,14 @@ export default function App() {
       changesSummary: `ส่วนกลางอนุมัติคำขอแก้ไขจาก ${req.proposerName}: เลขที่สัญญา ${req.proposedData.contractNumber} วงเงิน ${req.proposedData.contractBillingType === 'monthly_billing' ? 'รายเดือน' : req.proposedData.totalBudget.toLocaleString() + ' บาท'}${notes ? ' (หมายเหตุ: ' + notes + ')' : ''}`,
     };
 
-    const finalHospitalToSave: HospitalContract = {
-      ...req.proposedData,
-      lastUpdated: 'อนุมัติโดยส่วนกลาง',
-      auditLogs: [auditEntry, ...(req.proposedData.auditLogs || [])],
-    };
+    const finalHospitalToSave = enrichHospitalAnalytics(
+      {
+        ...req.proposedData,
+        lastUpdated: 'อนุมัติโดยส่วนกลาง',
+        auditLogs: [auditEntry, ...(req.proposedData.auditLogs || [])],
+      },
+      0
+    );
 
     // Update main database
     setHospitals((prev) => {
@@ -607,17 +643,13 @@ export default function App() {
       newReq.referenceDocNumber && newReq.referenceDocNumber !== '-'
         ? ` อ้างอิง ${newReq.referenceDocNumber}`
         : '';
-    const urgentText =
-      newReq.urgentLevel === 'urgent' && newReq.urgentReason
-        ? ` [ด่วนมาก: ${newReq.urgentReason}]`
-        : '';
     const auditEntry: AuditLogEntry = {
       id: `audit-doc-${Date.now()}`,
       timestamp: newReq.requestedAt,
       editorName: newReq.requesterName,
       editorRole: currentRole.name,
       action: 'แจ้งขอเอกสารจากส่วนกลาง',
-      changesSummary: `แจ้งขอเอกสาร (${newReq.requestNumber})${refText}${stampText}${bgText}${deliveryText}${urgentText}`,
+      changesSummary: `แจ้งขอเอกสาร (${newReq.requestNumber})${refText}${stampText}${bgText}${deliveryText}`,
     };
     setHospitals((prev) =>
       prev.map((h) =>
@@ -892,6 +924,7 @@ export default function App() {
                 onNavigateToFinance={() => setCurrentView('finance')}
                 onOpenImportModal={handleOpenImportModal}
                 onOpenExportModal={handleOpenExportModal}
+                onClearAllHospitals={handleClearAllHospitals}
               />
             )}
 

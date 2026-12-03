@@ -10,7 +10,7 @@ import {
   Loader2,
   RefreshCw,
 } from 'lucide-react';
-import { HospitalContract, REGIONS_DATA } from '../data/contractsData';
+import { HospitalContract } from '../data/contractsData';
 import {
   HOSPITAL_EXCEL_COLUMNS,
   ExcelWorkbookPreview,
@@ -122,8 +122,22 @@ export const ExcelModal: React.FC<ExcelModalProps> = ({
 
     if (dataType === 'regions') {
       csvContent += 'ภูมิภาค,จำนวนรพ,จำนวนสัญญา,อัตราการใช้วงเงิน(%),เกินวงเงิน,ใกล้หมดอายุ\n';
-      REGIONS_DATA.forEach((r) => {
-        csvContent += `"${r.region}",${r.hospitalsCount},${r.contractsCount},${r.utilizationRate},${r.overBudgetCount},${r.expiringCount}\n`;
+      const regions: HospitalContract['region'][] = [
+        'ภาคกลาง',
+        'ภาคเหนือ',
+        'ภาคตะวันออกเฉียงเหนือ',
+        'ภาคตะวันออก',
+        'ภาคตะวันตก',
+        'ภาคใต้',
+      ];
+      regions.forEach((regName) => {
+        const regList = hospitals.filter((h) => h.region === regName);
+        const totalB = regList.reduce((s, h) => s + (h.totalBudget || 0), 0);
+        const totalS = regList.reduce((s, h) => s + (h.spentBudget || 0), 0);
+        const util = totalB > 0 ? Math.round((totalS / totalB) * 1000) / 10 : 0;
+        const overCnt = regList.filter((h) => h.spentPercent >= 100).length;
+        const expCnt = regList.filter((h) => h.daysUntilExpiry <= 60).length;
+        csvContent += `"${regName}",${regList.length},${regList.length},${util},${overCnt},${expCnt}\n`;
       });
     } else {
       csvContent +=

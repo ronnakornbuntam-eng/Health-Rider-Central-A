@@ -294,10 +294,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
       hospitalName: hosp.name,
       hospitalAddress: addrParts.join(' '),
       agencyName: `ผู้อำนวยการ ${hosp.name}`,
-      budgetLimit:
-        hosp.contractBillingType === 'annual_budget' && hosp.totalBudget > 0
-          ? String(hosp.totalBudget)
-          : '',
+      budgetLimit: '',
       amName: hosp.amName || prev.amName,
       amPhone: hosp.amPhone || prev.amPhone,
       amEmail: hosp.amEmail || prev.amEmail,
@@ -320,7 +317,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
 
   const handleSelectRecord = (rec: QuotationFirestoreRecord) => {
     setActiveRecordId(rec.id);
-    setFormData({ ...rec.formData, vatMode: 'exempt', customVatAmount: '0.00' });
+    setFormData({ ...rec.formData, budgetLimit: '', vatMode: 'exempt', customVatAmount: '0.00' });
     setCentralPreparerName(rec.centralPreparerName || DEFAULT_CENTRAL_PREPARER);
     setCentralApproverName(rec.centralApproverName || DEFAULT_CENTRAL_APPROVER);
     setCentralReviewNote(rec.reviewNote || '');
@@ -1131,7 +1128,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
                   หน่วยนับ <span className="text-rose-600">*</span>
                 </label>
                 <div className="flex items-center gap-1.5 text-[11px]">
-                  {['ธุรกรรม', 'ครั้ง', 'เดือน'].map((preset) => (
+                  {['Transaction', 'ธุรกรรม', 'ครั้ง', 'เดือน'].map((preset) => (
                     <button
                       key={preset}
                       type="button"
@@ -1153,7 +1150,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
                 disabled={isFormLockedForUser}
                 value={formData.unitName}
                 onChange={(e) => updateField('unitName', e.target.value)}
-                placeholder="เช่น ธุรกรรม / ครั้ง / เดือน"
+                placeholder="เช่น Transaction / ธุรกรรม / ครั้ง / เดือน"
                 className={`w-full px-3 py-2 text-xs rounded-lg border focus:outline-teal-600 disabled:opacity-70 ${
                   showError('unitName')
                     ? 'border-rose-400 bg-rose-50/40'
@@ -1239,7 +1236,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3.5">
             <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
               <Calculator className="w-4 h-4 text-teal-700 shrink-0" />
-              <h3 className="text-sm font-bold text-slate-900">3. ข้อมูลราคาและวงเงิน</h3>
+              <h3 className="text-sm font-bold text-slate-900">3. ข้อมูลราคา</h3>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -1335,30 +1332,6 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
               )}
               {showError('manualSubtotal') && (
                 <p className="text-[11px] text-rose-600 mt-1">{showError('manualSubtotal')}</p>
-              )}
-            </div>
-
-            {/* วงเงิน */}
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                วงเงินสัญญา / งบประมาณ (บาท — ถ้ามี)
-              </label>
-              <input
-                type="number"
-                min="0"
-                step="0.01"
-                disabled={isFormLockedForUser}
-                value={formData.budgetLimit}
-                onChange={(e) => updateField('budgetLimit', e.target.value)}
-                placeholder="เว้นว่างไว้หากไม่ระบุวงเงินในตาราง"
-                className={`w-full px-3 py-2 text-xs rounded-lg border font-mono tabular-nums focus:outline-teal-600 disabled:opacity-70 ${
-                  showError('budgetLimit')
-                    ? 'border-rose-400 bg-rose-50/40'
-                    : 'border-slate-300 bg-slate-50 focus:bg-white'
-                }`}
-              />
-              {showError('budgetLimit') && (
-                <p className="text-[11px] text-rose-600 mt-1">{showError('budgetLimit')}</p>
               )}
             </div>
 

@@ -386,7 +386,7 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
       </div>
 
       {/* 2. Global Scope Filter + 5-Pillar Focus Segmented Selector */}
-      <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3.5">
+      <div className="bg-gradient-to-b from-teal-50/35 to-white rounded-xl border border-slate-200 border-t-2 border-t-teal-600 p-4 space-y-3.5">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           {/* Interactive Pillar Selector */}
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0">
@@ -401,9 +401,9 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
               <button
                 key={tab.id}
                 onClick={() => setActivePillar(tab.id as PillarFocus)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                   activePillar === tab.id
-                    ? 'bg-teal-700 text-white'
+                    ? 'bg-teal-700 text-white shadow-xs'
                     : 'bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-900'
                 }`}
               >
@@ -414,7 +414,7 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
 
           {/* Scope Dropdowns */}
           <div className="flex items-center gap-2 shrink-0">
-            <Filter className="w-3.5 h-3.5 text-slate-400" />
+            <Filter className="w-3.5 h-3.5 text-teal-700" />
             <select
               value={selectedRegion}
               onChange={(e) => setSelectedRegion(e.target.value)}
@@ -443,14 +443,16 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
         </div>
 
         {/* 5-Pillar At-a-Glance Strip */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-2 border-t border-slate-100">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-2.5 border-t border-slate-100">
           <button
             onClick={() => setActivePillar('network')}
-            className="text-left p-3 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-white hover:border-teal-500 transition-colors"
+            className="text-left p-3 rounded-lg border border-slate-200 border-t-2 border-t-teal-600 bg-gradient-to-b from-teal-50/40 to-white hover:border-teal-500 transition-colors"
           >
-            <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+            <div className="flex items-center justify-between text-xs text-teal-900 font-semibold mb-1">
               <span>แกนที่ 1 · เครือข่าย</span>
-              <Building2 className="w-4 h-4 text-teal-700" />
+              <div className="w-6 h-6 rounded-md bg-teal-50 text-teal-700 flex items-center justify-center">
+                <Building2 className="w-3.5 h-3.5" />
+              </div>
             </div>
             <div className="text-lg font-bold text-slate-900 font-mono tabular-nums">
               {metrics.total.toLocaleString()} แห่ง
@@ -462,11 +464,13 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
 
           <button
             onClick={() => setActivePillar('budget')}
-            className="text-left p-3 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-white hover:border-teal-500 transition-colors"
+            className="text-left p-3 rounded-lg border border-slate-200 border-t-2 border-t-emerald-600 bg-gradient-to-b from-emerald-50/40 to-white hover:border-emerald-500 transition-colors"
           >
-            <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+            <div className="flex items-center justify-between text-xs text-emerald-900 font-semibold mb-1">
               <span>แกนที่ 2 · งบประมาณ</span>
-              <Wallet className="w-4 h-4 text-emerald-700" />
+              <div className="w-6 h-6 rounded-md bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                <Wallet className="w-3.5 h-3.5" />
+              </div>
             </div>
             <div className="text-lg font-bold text-slate-900 font-mono tabular-nums">
               {metrics.utilizationPct}% ใช้ไปแล้ว
@@ -478,11 +482,13 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
 
           <button
             onClick={() => setActivePillar('procurement')}
-            className="text-left p-3 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-white hover:border-teal-500 transition-colors"
+            className="text-left p-3 rounded-lg border border-slate-200 border-t-2 border-t-amber-500 bg-gradient-to-b from-amber-50/40 to-white hover:border-amber-500 transition-colors"
           >
-            <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+            <div className="flex items-center justify-between text-xs text-amber-900 font-semibold mb-1">
               <span>แกนที่ 3 · เอกสาร &amp; BG</span>
-              <Landmark className="w-4 h-4 text-amber-700" />
+              <div className="w-6 h-6 rounded-md bg-amber-50 text-amber-700 flex items-center justify-center">
+                <Landmark className="w-3.5 h-3.5" />
+              </div>
             </div>
             <div className="text-lg font-bold text-slate-900 font-mono tabular-nums">
               {metrics.hasBgCount.toLocaleString()} สัญญา BG
@@ -494,11 +500,13 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
 
           <button
             onClick={() => setActivePillar('legal')}
-            className="text-left p-3 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-white hover:border-teal-500 transition-colors"
+            className="text-left p-3 rounded-lg border border-slate-200 border-t-2 border-t-indigo-600 bg-gradient-to-b from-indigo-50/40 to-white hover:border-indigo-500 transition-colors"
           >
-            <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+            <div className="flex items-center justify-between text-xs text-indigo-900 font-semibold mb-1">
               <span>แกนที่ 4 · นิติกรรม</span>
-              <Scale className="w-4 h-4 text-indigo-700" />
+              <div className="w-6 h-6 rounded-md bg-indigo-50 text-indigo-700 flex items-center justify-center">
+                <Scale className="w-3.5 h-3.5" />
+              </div>
             </div>
             <div className="text-lg font-bold text-slate-900 font-mono tabular-nums">
               {pct(metrics.stampPaid, metrics.total)}% ตราสารครบ
@@ -510,17 +518,19 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
 
           <button
             onClick={() => setActivePillar('operations')}
-            className="text-left p-3 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-white hover:border-teal-500 transition-colors"
+            className="text-left p-3 rounded-lg border border-slate-200 border-t-2 border-t-sky-600 bg-gradient-to-b from-sky-50/40 to-white hover:border-sky-500 transition-colors"
           >
-            <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
+            <div className="flex items-center justify-between text-xs text-sky-900 font-semibold mb-1">
               <span>แกนที่ 5 · ปริมาณจัดส่ง</span>
-              <PackageCheck className="w-4 h-4 text-blue-700" />
+              <div className="w-6 h-6 rounded-md bg-sky-50 text-sky-700 flex items-center justify-center">
+                <PackageCheck className="w-3.5 h-3.5" />
+              </div>
             </div>
             <div className="text-lg font-bold text-slate-900 font-mono tabular-nums">
-              {metrics.totalMonthlyTransactions.toLocaleString()} เที่ยว/เดือน
+              {metrics.totalMonthlyTransactions.toLocaleString()} Transaction/เดือน
             </div>
             <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-              เฉลี่ย {metrics.total > 0 ? Math.round(metrics.totalMonthlyTransactions / metrics.total).toLocaleString() : 0} เที่ยว/รพ.
+              เฉลี่ย {metrics.total > 0 ? Math.round(metrics.totalMonthlyTransactions / metrics.total).toLocaleString() : 0} Transaction/รพ.
             </div>
           </button>
         </div>
@@ -530,11 +540,16 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
           PILLAR 1: โครงสร้างเครือข่ายโรงพยาบาลและสัญญา (Network & Portfolio)
           ===================================================================== */}
       {showPillar('network') && (
-        <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-3">
-            <h2 className="text-base font-bold text-slate-900">
-              1. เครือข่ายและประเภทสัญญา
-            </h2>
+        <section className="bg-white rounded-xl border border-slate-200 border-t-2 border-t-teal-600 p-5 space-y-5">
+          <div className="-mx-5 -mt-5 px-5 py-3.5 rounded-t-xl bg-gradient-to-r from-teal-50/80 via-teal-50/30 to-transparent border-b border-teal-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-7 h-7 rounded-lg bg-teal-700 text-white flex items-center justify-center shrink-0">
+                <Building2 className="w-4 h-4" />
+              </div>
+              <h2 className="text-base font-bold text-teal-950">
+                1. เครือข่ายและประเภทสัญญา
+              </h2>
+            </div>
             <button
               onClick={() => onNavigateToView('directory')}
               className="text-xs font-semibold text-teal-700 hover:text-teal-900 flex items-center gap-1 self-start sm:self-auto"
@@ -668,11 +683,16 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
           PILLAR 2: การบริหารงบประมาณและการวางบิลรายเดือน (Budget & Monthly Billing)
           ===================================================================== */}
       {showPillar('budget') && (
-        <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-3">
-            <h2 className="text-base font-bold text-slate-900">
-              2. งบประมาณและการวางบิล
-            </h2>
+        <section className="bg-white rounded-xl border border-slate-200 border-t-2 border-t-emerald-600 p-5 space-y-5">
+          <div className="-mx-5 -mt-5 px-5 py-3.5 rounded-t-xl bg-gradient-to-r from-emerald-50/80 via-emerald-50/30 to-transparent border-b border-emerald-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-7 h-7 rounded-lg bg-emerald-700 text-white flex items-center justify-center shrink-0">
+                <Wallet className="w-4 h-4" />
+              </div>
+              <h2 className="text-base font-bold text-emerald-950">
+                2. งบประมาณและการวางบิล
+              </h2>
+            </div>
             <div className="flex items-center gap-3">
               <button
                 onClick={() => onNavigateToView('finance')}
@@ -686,8 +706,8 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
 
           {/* Budget KPI Summary Row */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="p-4 rounded-lg border border-slate-200 bg-slate-50/70">
-              <div className="text-xs text-slate-500">วงเงินรายปีรวม</div>
+            <div className="p-4 rounded-lg border border-slate-200 border-t-2 border-t-teal-600 bg-gradient-to-b from-teal-50/35 to-white">
+              <div className="text-xs font-semibold text-teal-900">วงเงินรายปีรวม</div>
               <div className="text-xl font-bold text-slate-900 font-mono tabular-nums mt-1">
                 {formatMillionTHB(metrics.totalBudget)}
               </div>
@@ -696,8 +716,8 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
               </div>
             </div>
 
-            <div className="p-4 rounded-lg border border-slate-200 bg-slate-50/70">
-              <div className="text-xs text-slate-500">ใช้ไปแล้ว</div>
+            <div className="p-4 rounded-lg border border-slate-200 border-t-2 border-t-sky-600 bg-gradient-to-b from-sky-50/35 to-white">
+              <div className="text-xs font-semibold text-sky-900">ใช้ไปแล้ว</div>
               <div className="text-xl font-bold text-teal-800 font-mono tabular-nums mt-1">
                 {formatMillionTHB(metrics.spentBudget)}
               </div>
@@ -706,8 +726,8 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
               </div>
             </div>
 
-            <div className="p-4 rounded-lg border border-slate-200 bg-slate-50/70">
-              <div className="text-xs text-slate-500">คงเหลือสุทธิ</div>
+            <div className="p-4 rounded-lg border border-slate-200 border-t-2 border-t-emerald-600 bg-gradient-to-b from-emerald-50/35 to-white">
+              <div className="text-xs font-semibold text-emerald-900">คงเหลือสุทธิ</div>
               <div className="text-xl font-bold text-emerald-700 font-mono tabular-nums mt-1">
                 {formatMillionTHB(metrics.remainingBudget)}
               </div>
@@ -716,13 +736,13 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
               </div>
             </div>
 
-            <div className="p-4 rounded-lg border border-slate-200 bg-slate-50/70">
-              <div className="text-xs text-slate-500">ยอดวางบิลที่ตัดแล้ว</div>
+            <div className="p-4 rounded-lg border border-slate-200 border-t-2 border-t-amber-500 bg-gradient-to-b from-amber-50/35 to-white">
+              <div className="text-xs font-semibold text-amber-900">ยอดวางบิลที่ตัดแล้ว</div>
               <div className="text-xl font-bold text-slate-900 font-mono tabular-nums mt-1">
                 {formatMillionTHB(metrics.billingTotalAmount)}
               </div>
               <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
-                {metrics.billingRecordsCount.toLocaleString()} บิล · {metrics.billingTotalTrips.toLocaleString()} เที่ยว
+                {metrics.billingRecordsCount.toLocaleString()} บิล · {metrics.billingTotalTrips.toLocaleString()} Transaction
               </div>
             </div>
           </div>
@@ -786,7 +806,7 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
               </h3>
               <div className="border border-slate-200 rounded-lg overflow-x-auto">
                 <table className="w-full text-xs text-left">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                  <thead className="bg-emerald-50/55 border-b border-emerald-100 text-emerald-950 font-semibold">
                     <tr>
                       <th className="py-2.5 px-3">โรงพยาบาล</th>
                       <th className="py-2.5 px-3">ภูมิภาค</th>
@@ -850,11 +870,16 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
           PILLAR 3: เอกสารจัดจ้างและหนังสือค้ำประกันสัญญา (Procurement & BG)
           ===================================================================== */}
       {showPillar('procurement') && (
-        <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-3">
-            <h2 className="text-base font-bold text-slate-900">
-              3. เอกสารจัดจ้างและหนังสือค้ำประกัน (BG)
-            </h2>
+        <section className="bg-white rounded-xl border border-slate-200 border-t-2 border-t-amber-500 p-5 space-y-5">
+          <div className="-mx-5 -mt-5 px-5 py-3.5 rounded-t-xl bg-gradient-to-r from-amber-50/80 via-amber-50/30 to-transparent border-b border-amber-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-7 h-7 rounded-lg bg-amber-600 text-white flex items-center justify-center shrink-0">
+                <Landmark className="w-4 h-4" />
+              </div>
+              <h2 className="text-base font-bold text-amber-950">
+                3. เอกสารจัดจ้างและหนังสือค้ำประกัน (BG)
+              </h2>
+            </div>
             <button
               onClick={() => onNavigateToView('directory')}
               className="text-xs font-semibold text-teal-700 hover:text-teal-900 flex items-center gap-1 self-start sm:self-auto"
@@ -866,8 +891,8 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
 
           {/* 4 Document Coverage Cards */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-            <div className="p-4 rounded-lg border border-slate-200 bg-slate-50/70">
-              <div className="text-xs text-slate-500 flex items-center justify-between">
+            <div className="p-4 rounded-lg border border-slate-200 border-t-2 border-t-teal-600 bg-gradient-to-b from-teal-50/35 to-white">
+              <div className="text-xs font-semibold text-teal-900 flex items-center justify-between">
                 <span>ใบสั่งจ้าง (PO / Work Order)</span>
                 <FileCheck2 className="w-4 h-4 text-teal-700" />
               </div>
@@ -879,8 +904,8 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
               </div>
             </div>
 
-            <div className="p-4 rounded-lg border border-slate-200 bg-slate-50/70">
-              <div className="text-xs text-slate-500 flex items-center justify-between">
+            <div className="p-4 rounded-lg border border-slate-200 border-t-2 border-t-sky-600 bg-gradient-to-b from-sky-50/35 to-white">
+              <div className="text-xs font-semibold text-sky-900 flex items-center justify-between">
                 <span>ใบเสนอราคา (QT)</span>
                 <FileCheck2 className="w-4 h-4 text-blue-700" />
               </div>
@@ -892,8 +917,8 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
               </div>
             </div>
 
-            <div className="p-4 rounded-lg border border-slate-200 bg-slate-50/70">
-              <div className="text-xs text-slate-500 flex items-center justify-between">
+            <div className="p-4 rounded-lg border border-slate-200 border-t-2 border-t-indigo-600 bg-gradient-to-b from-indigo-50/35 to-white">
+              <div className="text-xs font-semibold text-indigo-900 flex items-center justify-between">
                 <span>ข้อกำหนดขอบเขต (TOR)</span>
                 <Layers className="w-4 h-4 text-indigo-700" />
               </div>
@@ -905,8 +930,8 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
               </div>
             </div>
 
-            <div className="p-4 rounded-lg border border-amber-200 bg-amber-50/50">
-              <div className="text-xs text-amber-900 font-medium flex items-center justify-between">
+            <div className="p-4 rounded-lg border border-amber-200 border-t-2 border-t-amber-500 bg-gradient-to-b from-amber-50/55 to-white">
+              <div className="text-xs text-amber-900 font-semibold flex items-center justify-between">
                 <span>หนังสือค้ำประกัน (BG)</span>
                 <Landmark className="w-4 h-4 text-amber-700" />
               </div>
@@ -959,7 +984,7 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
               </h3>
               <div className="border border-slate-200 rounded-lg overflow-x-auto">
                 <table className="w-full text-xs text-left">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                  <thead className="bg-amber-50/55 border-b border-amber-100 text-amber-950 font-semibold">
                     <tr>
                       <th className="py-2.5 px-3">โรงพยาบาล</th>
                       <th className="py-2.5 px-3">เลขที่ BG</th>
@@ -1010,11 +1035,16 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
           PILLAR 4: นิติกรรม อากรแสตมป์ และธรรมาภิบาลข้อมูล (Legal & Governance)
           ===================================================================== */}
       {showPillar('legal') && (
-        <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-3">
-            <h2 className="text-base font-bold text-slate-900">
-              4. นิติกรรม อากรแสตมป์ และคิวอนุมัติ
-            </h2>
+        <section className="bg-white rounded-xl border border-slate-200 border-t-2 border-t-indigo-600 p-5 space-y-5">
+          <div className="-mx-5 -mt-5 px-5 py-3.5 rounded-t-xl bg-gradient-to-r from-indigo-50/80 via-indigo-50/30 to-transparent border-b border-indigo-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-7 h-7 rounded-lg bg-indigo-700 text-white flex items-center justify-center shrink-0">
+                <Scale className="w-4 h-4" />
+              </div>
+              <h2 className="text-base font-bold text-indigo-950">
+                4. นิติกรรม อากรแสตมป์ และคิวอนุมัติ
+              </h2>
+            </div>
             <div className="flex items-center gap-4">
               <button
                 onClick={() => onNavigateToView('legal')}
@@ -1147,14 +1177,19 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
           PILLAR 5: ปริมาณการจัดส่งยาและเปรียบเทียบรายภูมิภาค (Delivery & Regional Matrix)
           ===================================================================== */}
       {showPillar('operations') && (
-        <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 pb-3">
-            <h2 className="text-base font-bold text-slate-900">
-              5. ปริมาณจัดส่งและเปรียบเทียบรายภูมิภาค
-            </h2>
+        <section className="bg-white rounded-xl border border-slate-200 border-t-2 border-t-sky-600 p-5 space-y-5">
+          <div className="-mx-5 -mt-5 px-5 py-3.5 rounded-t-xl bg-gradient-to-r from-sky-50/80 via-sky-50/30 to-transparent border-b border-sky-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-7 h-7 rounded-lg bg-sky-700 text-white flex items-center justify-center shrink-0">
+                <PackageCheck className="w-4 h-4" />
+              </div>
+              <h2 className="text-base font-bold text-sky-950">
+                5. ปริมาณจัดส่งและเปรียบเทียบรายภูมิภาค
+              </h2>
+            </div>
             <button
               onClick={() => onNavigateToView('tasks')}
-              className="text-xs font-semibold text-blue-700 hover:text-blue-900 flex items-center gap-1 self-start sm:self-auto"
+              className="text-xs font-semibold text-sky-700 hover:text-sky-900 flex items-center gap-1 self-start sm:self-auto"
             >
               <span>งานติดตาม AM</span>
               <ArrowUpRight className="w-4 h-4" />
@@ -1162,25 +1197,25 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="p-4 rounded-lg border border-slate-200 bg-slate-50/70">
-              <div className="text-xs text-slate-500">จัดส่งยาต่อเดือนรวม</div>
+            <div className="p-4 rounded-lg border border-slate-200 border-t-2 border-t-sky-600 bg-gradient-to-b from-sky-50/35 to-white">
+              <div className="text-xs font-semibold text-sky-900">จัดส่งยาต่อเดือนรวม</div>
               <div className="text-xl font-bold text-blue-800 font-mono tabular-nums mt-1">
-                {metrics.totalMonthlyTransactions.toLocaleString()} เที่ยว/เดือน
+                {metrics.totalMonthlyTransactions.toLocaleString()} Transaction/เดือน
               </div>
               <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
                 {metrics.total.toLocaleString()} แห่ง
               </div>
             </div>
 
-            <div className="p-4 rounded-lg border border-slate-200 bg-slate-50/70">
-              <div className="text-xs text-slate-500">เฉลี่ยต่อโรงพยาบาล</div>
+            <div className="p-4 rounded-lg border border-slate-200 border-t-2 border-t-teal-600 bg-gradient-to-b from-teal-50/35 to-white">
+              <div className="text-xs font-semibold text-teal-900">เฉลี่ยต่อโรงพยาบาล</div>
               <div className="text-xl font-bold text-slate-900 font-mono tabular-nums mt-1">
-                {metrics.total > 0 ? Math.round(metrics.totalMonthlyTransactions / metrics.total).toLocaleString() : 0} เที่ยว/เดือน
+                {metrics.total > 0 ? Math.round(metrics.totalMonthlyTransactions / metrics.total).toLocaleString() : 0} Transaction/เดือน
               </div>
             </div>
 
-            <div className="p-4 rounded-lg border border-slate-200 bg-slate-50/70">
-              <div className="text-xs text-slate-500">ใกล้หมดอายุ / สิ้นสุด (&le; 60 วัน)</div>
+            <div className="p-4 rounded-lg border border-slate-200 border-t-2 border-t-amber-500 bg-gradient-to-b from-amber-50/35 to-white">
+              <div className="text-xs font-semibold text-amber-900">ใกล้หมดอายุ / สิ้นสุด (&le; 60 วัน)</div>
               <div className="text-xl font-bold text-amber-800 font-mono tabular-nums mt-1">
                 {(metrics.statusExpiring + metrics.statusExpired).toLocaleString()} แห่ง
               </div>
@@ -1193,7 +1228,7 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
           {/* Comprehensive Regional Matrix Table */}
           <div className="border border-slate-200 rounded-lg overflow-x-auto">
             <table className="w-full text-xs text-left">
-              <thead className="bg-slate-50 border-b border-slate-200 text-slate-700 font-semibold">
+              <thead className="bg-sky-50/55 border-b border-sky-100 text-sky-950 font-semibold">
                 <tr>
                   <th className="py-3 px-3.5 whitespace-nowrap">ภูมิภาค</th>
                   <th className="py-3 px-3 text-right whitespace-nowrap">จำนวน รพ.</th>
@@ -1238,7 +1273,7 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
                         {reg.expiringCount.toLocaleString()} แห่ง
                       </td>
                       <td className="py-3 px-3.5 text-right font-mono font-semibold text-blue-800 tabular-nums">
-                        {reg.monthlyTx.toLocaleString()} เที่ยว
+                        {reg.monthlyTx.toLocaleString()} Transaction
                       </td>
                     </tr>
                   );
