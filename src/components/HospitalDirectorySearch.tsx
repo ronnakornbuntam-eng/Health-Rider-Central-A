@@ -30,6 +30,8 @@ import {
   Wallet,
   FileSpreadsheet,
   Trash2,
+  Save,
+  Loader2,
 } from 'lucide-react';
 import { HospitalContract, RoleConfig, formatTableHospitalName } from '../data/contractsData';
 
@@ -45,6 +47,11 @@ interface HospitalDirectorySearchProps {
   onOpenImportModal?: () => void;
   onOpenExportModal?: () => void;
   onClearAllHospitals?: () => void;
+  onSaveHospitalsToCloud?: () => Promise<void> | void;
+  isSavingHospitals?: boolean;
+  isLoadingHospitals?: boolean;
+  hasUnsavedChanges?: boolean;
+  lastSavedLabel?: string | null;
 }
 
 export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = ({
@@ -57,6 +64,11 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
   onOpenImportModal,
   onOpenExportModal,
   onClearAllHospitals,
+  onSaveHospitalsToCloud,
+  isSavingHospitals = false,
+  isLoadingHospitals = false,
+  hasUnsavedChanges = false,
+  lastSavedLabel = null,
 }) => {
   const [confirmClearAll, setConfirmClearAll] = useState<boolean>(false);
   // Search and Filter states
@@ -307,12 +319,28 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
     <div className="w-full max-w-full min-w-0 space-y-4 pb-10">
       {/* 1. Compact Toolbar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600">
-          {currentRole.isCentralAdmin && <ShieldIcon className="w-3.5 h-3.5 text-teal-700" />}
-          <span>{currentRole.isCentralAdmin ? 'ทุกภูมิภาค' : currentRole.name}</span>
-          <span>·</span>
-          <strong className="text-slate-900 font-mono tabular-nums">{totalItems.toLocaleString()}</strong> แห่ง
-        </span>
+        <div className="flex items-center gap-2 flex-wrap text-xs font-medium text-slate-600">
+          <span className="inline-flex items-center gap-1.5">
+            {currentRole.isCentralAdmin && <ShieldIcon className="w-3.5 h-3.5 text-teal-700" />}
+            <span>{currentRole.isCentralAdmin ? 'ทุกภูมิภาค' : currentRole.name}</span>
+            <span>·</span>
+            <strong className="text-slate-900 font-mono tabular-nums">{totalItems.toLocaleString()}</strong> แห่ง
+          </span>
+          {isLoadingHospitals ? (
+            <span className="inline-flex items-center gap-1 text-[11px] text-teal-700">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              <span>กำลังซิงค์ข้อมูล...</span>
+            </span>
+          ) : hasUnsavedChanges ? (
+            <span className="text-[11px] font-semibold text-amber-700">
+              · มีข้อมูลที่รอการบันทึกถาวร
+            </span>
+          ) : lastSavedLabel ? (
+            <span className="text-[11px] text-emerald-700">
+              · บันทึกถาวรล่าสุด {lastSavedLabel}
+            </span>
+          ) : null}
+        </div>
 
         <div className="flex items-center gap-2 flex-wrap">
           <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-xs">
@@ -345,6 +373,32 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
             >
               <Wallet className="w-4 h-4 text-teal-700" />
               <span>การเงิน &amp; วงเงิน</span>
+            </button>
+          )}
+
+          {(currentRole.canImport || currentRole.isCentralAdmin) && onSaveHospitalsToCloud && (
+            <button
+              type="button"
+              disabled={isSavingHospitals}
+              onClick={() => void onSaveHospitalsToCloud()}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold shadow-2xs transition-all shrink-0 whitespace-nowrap cursor-pointer disabled:opacity-60 border ${
+                hasUnsavedChanges
+                  ? 'bg-amber-600 hover:bg-amber-700 text-white border-amber-700'
+                  : 'bg-emerald-700 hover:bg-emerald-800 text-white border-emerald-800'
+              }`}
+              title="บันทึกข้อมูลทะเบียนโรงพยาบาลทั้งหมดเข้าสู่ฐานข้อมูลถาวร"
+            >
+              {isSavingHospitals ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>กำลังบันทึก...</span>
+                </>
+              ) : (
+                <>
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{hasUnsavedChanges ? 'บันทึกข้อมูล (รอบันทึก)' : 'บันทึกข้อมูล'}</span>
+                </>
+              )}
             </button>
           )}
 

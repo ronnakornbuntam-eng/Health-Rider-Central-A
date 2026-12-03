@@ -23,7 +23,7 @@ interface ExcelModalProps {
   mode: 'import' | 'export';
   hospitals: HospitalContract[];
   onClose: () => void;
-  onImportHospitals: (importedHospitals: HospitalContract[]) => void;
+  onImportHospitals: (importedHospitals: HospitalContract[]) => Promise<void> | void;
 }
 
 export const ExcelModal: React.FC<ExcelModalProps> = ({
@@ -35,6 +35,7 @@ export const ExcelModal: React.FC<ExcelModalProps> = ({
   const [activeTab, setActiveTab] = useState<'import' | 'export'>(mode);
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [isParsing, setIsParsing] = useState<boolean>(false);
+  const [isSavingImport, setIsSavingImport] = useState<boolean>(false);
   const [parseError, setParseError] = useState<string | null>(null);
   const [workbookBuffer, setWorkbookBuffer] = useState<ArrayBuffer | null>(null);
   const [preview, setPreview] = useState<ExcelWorkbookPreview | null>(null);
@@ -88,8 +89,8 @@ export const ExcelModal: React.FC<ExcelModalProps> = ({
     }
   };
 
-  const handleConfirmImport = () => {
-    if (!preview) return;
+  const handleConfirmImport = async () => {
+    if (!preview || isSavingImport) return;
     const validHospitals = preview.rows
       .filter((r) => r.action !== 'skip' && r.hospital !== null)
       .map((r) => r.hospital as HospitalContract);
@@ -99,11 +100,23 @@ export const ExcelModal: React.FC<ExcelModalProps> = ({
       return;
     }
 
-    onImportHospitals(validHospitals);
-    setImportDoneSummary({
-      created: preview.createCount,
-      updated: preview.updateCount,
-    });
+    setParseError(null);
+    setIsSavingImport(true);
+    try {
+      await onImportHospitals(validHospitals);
+      setImportDoneSummary({
+        created: preview.createCount,
+        updated: preview.updateCount,
+      });
+    } catch (err) {
+      setParseError(
+        err instanceof Error
+          ? 'บันทึกข้อมูลเข้าสู่ฐานข้อมูลไม่สำเร็จ กรุณาลองกดปุ่มยืนยันอีกครั้ง หรือกด "บันทึกข้อมูล" ในหน้าทะเบียน'
+          : 'ไม่สามารถบันทึกข้อมูลได้'
+      );
+    } finally {
+      setIsSavingImport(false);
+    }
   };
 
   const handleResetImport = () => {
@@ -227,7 +240,7 @@ export const ExcelModal: React.FC<ExcelModalProps> = ({
                 <div className="py-10 text-center space-y-3">
                   <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
                   <h4 className="font-bold text-slate-900 text-base">
-                    นำเข้าข้อมูลจาก Excel สำเร็จ!
+                    นำเข้าและบันทึกข้อมูลถาวรสำเร็จ!
                   </h4>
                   <p className="text-slate-600 text-xs">
                     เพิ่มโรงพยาบาลใหม่{' '}
@@ -235,6 +248,9 @@ export const ExcelModal: React.FC<ExcelModalProps> = ({
                     {' · '}
                     อัปเดตข้อมูลเดิม{' '}
                     <strong className="text-teal-700">{importDoneSummary.updated}</strong> แห่ง
+                  </p>
+                  <p className="text-[11px] text-emerald-700 font-medium">
+                    ข้อมูลถูกบันทึกเข้าสู่ระบบเรียบร้อยแล้ว เมื่อเปิดเว็บใหม่ข้อมูลจะยังคงอยู่ไม่เปลี่ยนแปลง
                   </p>
                   <div className="flex items-center justify-center gap-2 pt-2">
                     <button
@@ -483,20 +499,28 @@ export const ExcelModal: React.FC<ExcelModalProps> = ({
                   <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                     <button
                       type="button"
+                      disabled={isSavingImport}
                       onClick={onClose}
-                      className="px-3.5 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 font-semibold cursor-pointer"
+                      className="px-3.5 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 disabled:opacity-50 font-semibold cursor-pointer"
                     >
                       ยกเลิก
                     </button>
                     <button
                       type="button"
-                      disabled={!preview || preview.createCount + preview.updateCount === 0}
-                      onClick={handleConfirmImport}
-                      className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-45 text-white font-semibold cursor-pointer"
+                      disabled={!preview || preview.createCount + preview.updateCount === 0 || isSavingImport}
+                      onClick={() => void handleConfirmImport()}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-45 text-white font-semibold cursor-pointer whitespace-nowrap"
                     >
-                      {preview
-                        ? `ยืนยันนำเข้า (${preview.createCount + preview.updateCount} แห่ง)`
-                        : 'เลือกไฟล์ Excel เพื่อนำเข้า'}
+                      {isSavingImport ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>กำลังนำเข้าและบันทึกข้อมูล...</span>
+                        </>
+                      ) : preview ? (
+                        `ยืนยันนำเข้าและบันทึกข้อมูล (${preview.createCount + preview.updateCount} แห่ง)`
+                      ) : (
+                        'เลือกไฟล์ Excel เพื่อนำเข้า'
+                      )}
                     </button>
                   </div>
                 </>

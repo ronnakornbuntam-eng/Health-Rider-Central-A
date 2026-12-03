@@ -150,6 +150,142 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidHospitalAddressMap(addr) {
+      return addr is map &&
+        addr.keys().hasAll(['fullAddress', 'subdistrict', 'district', 'province', 'postalCode']) &&
+        addr.keys().hasOnly(['fullAddress', 'subdistrict', 'district', 'province', 'postalCode']) &&
+        addr.fullAddress is string && addr.fullAddress.size() <= 400 &&
+        addr.subdistrict is string && addr.subdistrict.size() <= 100 &&
+        addr.district is string && addr.district.size() <= 100 &&
+        addr.province is string && addr.province.size() <= 80 &&
+        addr.postalCode is string && addr.postalCode.size() <= 20;
+    }
+
+    function isValidHospitalDocumentsMap(docs) {
+      return docs is map &&
+        docs.keys().hasAll(['qt', 'po', 'tor', 'contractAgreement']) &&
+        docs.keys().hasOnly(['qt', 'po', 'tor', 'contractAgreement', 'memo']) &&
+        docs.qt is map &&
+        docs.qt.keys().hasOnly(['docNumber', 'date', 'amount', 'title', 'status', 'approvedBy', 'itemsCount', 'unitPricePerTrip']) &&
+        docs.po is map &&
+        docs.po.keys().hasOnly(['docNumber', 'date', 'amount', 'title', 'status', 'disbursementPeriod', 'paymentTerms']) &&
+        docs.tor is map &&
+        docs.tor.keys().hasOnly(['docNumber', 'version', 'effectiveDate', 'scopeSummary', 'serviceRadiusKm', 'slaHours', 'penaltyPerLateHour']) &&
+        docs.contractAgreement is map &&
+        docs.contractAgreement.keys().hasOnly(['contractNumber', 'signedDate', 'effectiveStartDate', 'effectiveEndDate', 'stampDutyNumber']) &&
+        (!('memo' in docs) || (
+          docs.memo is map &&
+          docs.memo.keys().hasOnly(['docNumber', 'date', 'subject', 'department', 'amount', 'status', 'approvedBy'])
+        ));
+    }
+
+    function isValidHospitalRecord(data, hospitalId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'ownerEmail',
+          'hcode', 'cusCode', 'contractNumber', 'name', 'hospitalType', 'contractCategory',
+          'contractStartDate', 'contractExpiryDate', 'contractDuration', 'daysUntilExpiry',
+          'contractStatus', 'province', 'region', 'address',
+          'hospitalPhone', 'hospitalDirector', 'hospitalCoordinator',
+          'totalBudget', 'spentBudget', 'remainingBudget', 'spentPercent',
+          'poAmount', 'dailyBurnRate', 'estimatedRunoutDays',
+          'amName', 'amPhone', 'amEmail',
+          'statusRisk', 'legalStatus', 'stampDutyStatus', 'monthlyTransactions', 'lastUpdated',
+          'documents', 'attachedFiles', 'auditLogs',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'ownerEmail',
+          'hcode', 'cusCode', 'contractNumber', 'name', 'hospitalType', 'healthDistrict',
+          'contractCategory', 'contractBillingType', 'fiscalYear', 'procurementDocKind',
+          'hasPendingChanges', 'pendingChangeId',
+          'contractStartDate', 'contractExpiryDate', 'contractDuration', 'daysUntilExpiry',
+          'contractStatus', 'serviceUsageStatus', 'cancelledDate', 'cancelledReason',
+          'province', 'region', 'address',
+          'hospitalPhone', 'hospitalDirector', 'hospitalCoordinator',
+          'totalBudget', 'spentBudget', 'remainingBudget', 'spentPercent',
+          'poAmount', 'dailyBurnRate', 'estimatedRunoutDays',
+          'amName', 'amPhone', 'amEmail',
+          'statusRisk', 'legalStatus', 'stampDutyStatus', 'stampPaymentEvidence',
+          'monthlyTransactions', 'lastUpdated',
+          'alertType', 'alertDescription', 'systemRecommendation',
+          'documents', 'attachedFiles', 'hasBankGuarantee', 'bankGuarantee',
+          'monthlyBillings', 'auditLogs',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && isValidId(data.id) && data.id == hospitalId &&
+        data.ownerUid is string && isValidId(data.ownerUid) &&
+        data.ownerEmail is string &&
+        data.ownerEmail.size() >= 11 &&
+        data.ownerEmail.size() <= 160 &&
+        data.ownerEmail.matches('^[^@]+@[gG][mM][aA][iI][lL]\\.[cC][oO][mM]$') &&
+        data.hcode is string && data.hcode.size() <= 40 &&
+        data.cusCode is string && data.cusCode.size() <= 60 &&
+        data.contractNumber is string && data.contractNumber.size() <= 80 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+        data.hospitalType is string && data.hospitalType.size() <= 60 &&
+        (!('healthDistrict' in data) || (data.healthDistrict is string && data.healthDistrict.size() <= 60)) &&
+        data.contractCategory is string && data.contractCategory.size() <= 120 &&
+        (!('contractBillingType' in data) || (data.contractBillingType is string && data.contractBillingType.size() <= 32 && data.contractBillingType in ['annual_budget', 'monthly_billing'])) &&
+        (!('fiscalYear' in data) || (data.fiscalYear is string && data.fiscalYear.size() <= 10 && data.fiscalYear in ['2570'])) &&
+        (!('procurementDocKind' in data) || (data.procurementDocKind is string && data.procurementDocKind.size() <= 20 && data.procurementDocKind in ['contract', 'po', 'memo'])) &&
+        (!('hasPendingChanges' in data) || data.hasPendingChanges is bool) &&
+        (!('pendingChangeId' in data) || (data.pendingChangeId is string && data.pendingChangeId.size() <= 128)) &&
+        data.contractStartDate is string && data.contractStartDate.size() <= 40 &&
+        data.contractExpiryDate is string && data.contractExpiryDate.size() <= 40 &&
+        data.contractDuration is string && data.contractDuration.size() <= 60 &&
+        data.daysUntilExpiry is number &&
+        data.contractStatus is string && data.contractStatus.size() <= 60 &&
+        (!('serviceUsageStatus' in data) || (data.serviceUsageStatus is string && data.serviceUsageStatus.size() <= 20 && data.serviceUsageStatus in ['active', 'cancelled'])) &&
+        (!('cancelledDate' in data) || (data.cancelledDate is string && data.cancelledDate.size() <= 40)) &&
+        (!('cancelledReason' in data) || (data.cancelledReason is string && data.cancelledReason.size() <= 300)) &&
+        data.province is string && data.province.size() <= 80 &&
+        isValidThaiRegion(data.region) &&
+        isValidHospitalAddressMap(data.address) &&
+        data.hospitalPhone is string && data.hospitalPhone.size() <= 60 &&
+        data.hospitalDirector is string && data.hospitalDirector.size() <= 120 &&
+        data.hospitalCoordinator is string && data.hospitalCoordinator.size() <= 120 &&
+        data.totalBudget is number &&
+        data.spentBudget is number &&
+        data.remainingBudget is number &&
+        data.spentPercent is number &&
+        data.poAmount is number &&
+        data.dailyBurnRate is number &&
+        data.estimatedRunoutDays is number &&
+        data.amName is string && data.amName.size() <= 120 &&
+        data.amPhone is string && data.amPhone.size() <= 60 &&
+        data.amEmail is string && data.amEmail.size() <= 160 &&
+        data.statusRisk is string && data.statusRisk.size() <= 24 && data.statusRisk in ['critical', 'warning', 'normal', 'over_budget'] &&
+        data.legalStatus is string && data.legalStatus.size() <= 80 &&
+        data.stampDutyStatus is string && data.stampDutyStatus.size() <= 80 &&
+        (!('stampPaymentEvidence' in data) || (
+          data.stampPaymentEvidence is map &&
+          data.stampPaymentEvidence.keys().hasOnly([
+            'paymentMethod', 'receiptOrSerialNumber', 'paidAmount', 'paidAt', 'paidBy',
+            'os9FileName', 'os9FileDataUrl', 'receiptFileName', 'receiptFileDataUrl', 'notes'
+          ])
+        )) &&
+        data.monthlyTransactions is number &&
+        data.lastUpdated is string && data.lastUpdated.size() <= 80 &&
+        (!('alertType' in data) || (data.alertType is string && data.alertType.size() <= 80)) &&
+        (!('alertDescription' in data) || (data.alertDescription is string && data.alertDescription.size() <= 400)) &&
+        (!('systemRecommendation' in data) || (data.systemRecommendation is string && data.systemRecommendation.size() <= 400)) &&
+        isValidHospitalDocumentsMap(data.documents) &&
+        data.attachedFiles is list && data.attachedFiles.size() <= 50 && (data.attachedFiles.size() == 0 || data.attachedFiles[0] is map) &&
+        (!('hasBankGuarantee' in data) || data.hasBankGuarantee is bool) &&
+        (!('bankGuarantee' in data) || (
+          data.bankGuarantee is map &&
+          data.bankGuarantee.keys().hasOnly([
+            'bgNumber', 'bankName', 'guaranteeAmount', 'guaranteePercent', 'invitationDocNumber',
+            'issueDate', 'expiryDate', 'status', 'fileName', 'fileSize', 'fileUrl',
+            'uploadedAt', 'uploadedBy', 'notes'
+          ])
+        )) &&
+        (!('monthlyBillings' in data) || (data.monthlyBillings is list && data.monthlyBillings.size() <= 200 && (data.monthlyBillings.size() == 0 || data.monthlyBillings[0] is map))) &&
+        data.auditLogs is list && data.auditLogs.size() <= 100 && (data.auditLogs.size() == 0 || data.auditLogs[0] is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && isVerifiedGmail() && (isOwner(userId) || isAdmin());
       allow list: if isVerifiedGmail() && (isAdmin() || resource.data.uid == request.auth.uid);
@@ -207,6 +343,48 @@ service cloud.firestore {
         );
 
       allow delete: if false;
+    }
+
+    match /hospitals/{hospitalId} {
+      allow get: if isValidId(hospitalId) && isVerifiedGmail() && (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow list: if isVerifiedGmail() && (isAdmin() || resource.data.ownerUid == request.auth.uid);
+
+      allow create: if isValidId(hospitalId) &&
+        isVerifiedGmail() &&
+        isValidHospitalRecord(incoming(), hospitalId) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().ownerEmail == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(hospitalId) &&
+        isVerifiedGmail() &&
+        (isAdmin() || existing().ownerUid == request.auth.uid) &&
+        isValidHospitalRecord(incoming(), hospitalId) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().ownerEmail == existing().ownerEmail &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'hcode', 'cusCode', 'contractNumber', 'name', 'hospitalType', 'healthDistrict',
+          'contractCategory', 'contractBillingType', 'fiscalYear', 'procurementDocKind',
+          'hasPendingChanges', 'pendingChangeId',
+          'contractStartDate', 'contractExpiryDate', 'contractDuration', 'daysUntilExpiry',
+          'contractStatus', 'serviceUsageStatus', 'cancelledDate', 'cancelledReason',
+          'province', 'region', 'address',
+          'hospitalPhone', 'hospitalDirector', 'hospitalCoordinator',
+          'totalBudget', 'spentBudget', 'remainingBudget', 'spentPercent',
+          'poAmount', 'dailyBurnRate', 'estimatedRunoutDays',
+          'amName', 'amPhone', 'amEmail',
+          'statusRisk', 'legalStatus', 'stampDutyStatus', 'stampPaymentEvidence',
+          'monthlyTransactions', 'lastUpdated',
+          'alertType', 'alertDescription', 'systemRecommendation',
+          'documents', 'attachedFiles', 'hasBankGuarantee', 'bankGuarantee',
+          'monthlyBillings', 'auditLogs', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(hospitalId) && isVerifiedGmail() && (isAdmin() || existing().ownerUid == request.auth.uid);
     }
 
     match /admins/{adminId} {

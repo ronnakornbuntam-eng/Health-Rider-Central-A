@@ -173,6 +173,280 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "HospitalContractRecord": {
+      "title": "Hospital Contract Record",
+      "description": "Master hospital contract record imported from Excel or managed by Central Admin, persisted across sessions in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "hcode": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "cusCode": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "contractNumber": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "hospitalType": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "healthDistrict": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "contractCategory": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "contractBillingType": {
+          "type": "string",
+          "enum": ["annual_budget", "monthly_billing"],
+          "maxLength": 32
+        },
+        "fiscalYear": {
+          "type": "string",
+          "enum": ["2570"],
+          "maxLength": 10
+        },
+        "procurementDocKind": {
+          "type": "string",
+          "enum": ["contract", "po", "memo"],
+          "maxLength": 20
+        },
+        "contractStartDate": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "contractExpiryDate": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "contractDuration": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "daysUntilExpiry": {
+          "type": "number"
+        },
+        "contractStatus": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "serviceUsageStatus": {
+          "type": "string",
+          "enum": ["active", "cancelled"],
+          "maxLength": 20
+        },
+        "cancelledDate": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "cancelledReason": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "province": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "region": {
+          "type": "string",
+          "enum": [
+            "ภาคกลาง",
+            "ภาคเหนือ",
+            "ภาคตะวันออกเฉียงเหนือ",
+            "ภาคตะวันออก",
+            "ภาคตะวันตก",
+            "ภาคใต้"
+          ],
+          "maxLength": 40
+        },
+        "address": {
+          "type": "object"
+        },
+        "hospitalPhone": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "hospitalDirector": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "hospitalCoordinator": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "totalBudget": {
+          "type": "number"
+        },
+        "spentBudget": {
+          "type": "number"
+        },
+        "remainingBudget": {
+          "type": "number"
+        },
+        "spentPercent": {
+          "type": "number"
+        },
+        "poAmount": {
+          "type": "number"
+        },
+        "dailyBurnRate": {
+          "type": "number"
+        },
+        "estimatedRunoutDays": {
+          "type": "number"
+        },
+        "amName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "amPhone": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "amEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "statusRisk": {
+          "type": "string",
+          "enum": ["critical", "warning", "normal", "over_budget"],
+          "maxLength": 24
+        },
+        "legalStatus": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "stampDutyStatus": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "monthlyTransactions": {
+          "type": "number"
+        },
+        "lastUpdated": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "hasPendingChanges": {
+          "type": "boolean"
+        },
+        "pendingChangeId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "alertType": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "alertDescription": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "systemRecommendation": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "documents": {
+          "type": "object"
+        },
+        "attachedFiles": {
+          "type": "array"
+        },
+        "hasBankGuarantee": {
+          "type": "boolean"
+        },
+        "bankGuarantee": {
+          "type": "object"
+        },
+        "monthlyBillings": {
+          "type": "array"
+        },
+        "stampPaymentEvidence": {
+          "type": "object"
+        },
+        "auditLogs": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "ownerEmail",
+        "hcode",
+        "cusCode",
+        "contractNumber",
+        "name",
+        "hospitalType",
+        "contractCategory",
+        "contractStartDate",
+        "contractExpiryDate",
+        "contractDuration",
+        "daysUntilExpiry",
+        "contractStatus",
+        "province",
+        "region",
+        "address",
+        "hospitalPhone",
+        "hospitalDirector",
+        "hospitalCoordinator",
+        "totalBudget",
+        "spentBudget",
+        "remainingBudget",
+        "spentPercent",
+        "poAmount",
+        "dailyBurnRate",
+        "estimatedRunoutDays",
+        "amName",
+        "amPhone",
+        "amEmail",
+        "statusRisk",
+        "legalStatus",
+        "stampDutyStatus",
+        "monthlyTransactions",
+        "lastUpdated",
+        "documents",
+        "attachedFiles",
+        "auditLogs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -187,6 +461,12 @@
         "$ref": "#/entities/QuotationRequest"
       },
       "description": "Stores quotation requests submitted by regional AMs and central approval records controlling PDF download unlock."
+    },
+    "/hospitals/{hospitalId}": {
+      "schema": {
+        "$ref": "#/entities/HospitalContractRecord"
+      },
+      "description": "Stores master hospital contract records imported from Excel or created/updated by Admin and persisted across sessions."
     }
   }
 }

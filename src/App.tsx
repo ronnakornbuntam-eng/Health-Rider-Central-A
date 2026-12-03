@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Sidebar, ViewType } from './components/Sidebar';
 import { Header } from './components/Header';
 import { ExecutiveDashboard } from './components/ExecutiveDashboard';
@@ -48,6 +48,11 @@ import {
   signOutUser,
   QuotationFirestoreRecord,
   subscribeQuotations,
+  subscribeHospitals,
+  saveHospitalsBatchToFirestore,
+  saveSingleHospitalToFirestore,
+  deleteAllHospitalsFromFirestore,
+  sanitizeHospitalDocId,
 } from './firebase';
 
 const STORAGE_KEY = 'healthrider_hospitals_data_v5';
@@ -172,6 +177,17 @@ export default function App() {
   const [quotationsLoading, setQuotationsLoading] = useState<boolean>(true);
   const [quotationsError, setQuotationsError] = useState<string | null>(null);
 
+  // Firestore Hospital Registry Persistence States
+  const [hospitalsLoading, setHospitalsLoading] = useState<boolean>(false);
+  const [hospitalsSaving, setHospitalsSaving] = useState<boolean>(false);
+  const [hasUnsavedHospitalChanges, setHasUnsavedHospitalChanges] = useState<boolean>(false);
+  const [hospitalsSavedAtLabel, setHospitalsSavedAtLabel] = useState<string | null>(null);
+  const hasClearedHospitalsRef = useRef<boolean>(false);
+  const hospitalsRef = useRef<HospitalContract[]>(hospitals);
+  useEffect(() => {
+    hospitalsRef.current = hospitals;
+  }, [hospitals]);
+
   // Sync hospitals to localStorage
   useEffect(() => {
     try {
@@ -274,6 +290,44 @@ export default function App() {
     return () => unsub();
   }, [isAuthReady, isAuthenticated, currentRole.isCentralAdmin]);
 
+  // Subscribe to Firestore hospitals once authenticated so registry persists across reloads
+  useEffect(() => {
+    const uid = auth.currentUser?.uid;
+    if (!isAuthReady || !isAuthenticated || !uid) {
+      setHospitalsLoading(false);
+      return;
+    }
+
+    setHospitalsLoading(true);
+    const unsub = subscribeHospitals(
+      uid,
+      currentRole.isCentralAdmin,
+      (remoteItems) => {
+        setHospitalsLoading(false);
+        if (remoteItems.length > 0) {
+          hasClearedHospitalsRef.current = false;
+          const enriched = remoteItems.map((h, idx) => enrichHospitalAnalytics(h, idx));
+          setHospitals(enriched);
+          setHasUnsavedHospitalChanges(false);
+          setSelectedHospital((prev) =>
+            prev ? enriched.find((item) => item.id === prev.id) || prev : null
+          );
+        } else if (hasClearedHospitalsRef.current) {
+          setHospitals([]);
+          setHasUnsavedHospitalChanges(false);
+        } else if (hospitalsRef.current.length > 0) {
+          setHasUnsavedHospitalChanges(true);
+        }
+      },
+      (errMsg) => {
+        setHospitalsLoading(false);
+        console.warn('Could not sync hospitals from Firestore:', errMsg);
+      }
+    );
+
+    return () => unsub();
+  }, [isAuthReady, isAuthenticated, currentRole.isCentralAdmin]);
+
   const triggerToast = (msg: string) => {
     setNotificationBanner(msg);
     setTimeout(() => setNotificationBanner(null), 4500);
@@ -304,7 +358,37 @@ export default function App() {
     }
   };
 
-  const handleImportHospitals = (importedHospitals: HospitalContract[]) => {
+  const formatCurrentThaiTime = () => {
+    const now = new Date();
+    const thaiMonths = [
+      'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
+      'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.',
+    ];
+    return `${now.getDate()} ${thaiMonths[now.getMonth()]} ${now.getFullYear() + 543} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')} น.`;
+  };
+
+  const persistSingleHospitalAsync = (hospital: HospitalContract) => {
+    if (!isAuthenticated || !auth.currentUser) {
+      setHasUnsavedHospitalChanges(true);
+      return;
+    }
+    setHospitalsSaving(true);
+    void saveSingleHospitalToFirestore(hospital)
+      .then(() => {
+        setHasUnsavedHospitalChanges(false);
+        setHospitalsSavedAtLabel(formatCurrentThaiTime());
+      })
+      .catch((err) => {
+        console.error('Failed to persist hospital to Firestore:', err);
+        setHasUnsavedHospitalChanges(true);
+        triggerToast('อัปเดตบนหน้าจอแล้ว แต่ไม่สามารถบันทึกถาวรลง Cloud ได้ กรุณากดปุ่ม "บันทึกข้อมูล" อีกครั้ง');
+      })
+      .finally(() => {
+        setHospitalsSaving(false);
+      });
+  };
+
+  const handleImportHospitals = async (importedHospitals: HospitalContract[]) => {
     if (!currentRole.canImport) {
       triggerToast('เฉพาะ Admin ส่วนกลางเท่านั้นที่ Import Excel ได้');
       return;
@@ -324,31 +408,36 @@ export default function App() {
     let updatedCount = 0;
     let addedCount = 0;
     const newOnes: HospitalContract[] = [];
+    const updatedOnes: HospitalContract[] = [];
     const newByHcode = new Map<string, number>();
     const newByCusCode = new Map<string, number>();
 
     importedHospitals.forEach((rawItem, idx) => {
-      const item = enrichHospitalAnalytics(rawItem, idx);
-      const hcKey = item.hcode ? item.hcode.trim().toLowerCase() : '';
-      const cusKey = item.cusCode ? item.cusCode.trim().toLowerCase() : '';
+      const enriched = enrichHospitalAnalytics(rawItem, idx);
+      const hcKey = enriched.hcode ? enriched.hcode.trim().toLowerCase() : '';
+      const cusKey = enriched.cusCode ? enriched.cusCode.trim().toLowerCase() : '';
 
       const existingIdx =
-        byId.get(item.id) ??
+        byId.get(enriched.id) ??
         (hcKey ? byHcode.get(hcKey) : undefined) ??
         (cusKey ? byCusCode.get(cusKey) : undefined);
 
       if (existingIdx !== undefined && existingIdx >= 0) {
-        nextList[existingIdx] = item;
+        const preservedId = sanitizeHospitalDocId(nextList[existingIdx].id, idx);
+        const mergedItem = { ...enriched, id: preservedId };
+        nextList[existingIdx] = mergedItem;
+        updatedOnes.push(mergedItem);
         updatedCount++;
       } else {
+        const safeItem = { ...enriched, id: sanitizeHospitalDocId(enriched.id, idx) };
         const dupNewIdx =
           (hcKey ? newByHcode.get(hcKey) : undefined) ??
           (cusKey ? newByCusCode.get(cusKey) : undefined);
         if (dupNewIdx !== undefined && dupNewIdx >= 0) {
-          newOnes[dupNewIdx] = item;
+          newOnes[dupNewIdx] = safeItem;
         } else {
           const newIdx = newOnes.length;
-          newOnes.push(item);
+          newOnes.push(safeItem);
           if (hcKey) newByHcode.set(hcKey, newIdx);
           if (cusKey) newByCusCode.set(cusKey, newIdx);
           addedCount++;
@@ -356,28 +445,85 @@ export default function App() {
       }
     });
 
-    setHospitals([...newOnes, ...nextList]);
-    const now = new Date();
-    const thaiMonths = [
-      'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
-      'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.',
-    ];
-    setLastUpdated(
-      `${now.getDate()} ${thaiMonths[now.getMonth()]} ${now.getFullYear() + 543} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')} น.`
-    );
-    triggerToast(
-      `นำเข้า Excel สำเร็จ (เพิ่มใหม่ ${addedCount} แห่ง · อัปเดต ${updatedCount} แห่ง)`
-    );
+    hasClearedHospitalsRef.current = false;
+    const mergedHospitals = [...newOnes, ...nextList];
+    const affectedHospitals = [...newOnes, ...updatedOnes];
+    setHospitals(mergedHospitals);
+
+    const formattedNow = formatCurrentThaiTime();
+    setLastUpdated(formattedNow);
+
+    setHospitalsSaving(true);
+    try {
+      await saveHospitalsBatchToFirestore(affectedHospitals);
+      setHasUnsavedHospitalChanges(false);
+      setHospitalsSavedAtLabel(formattedNow);
+      triggerToast(
+        `นำเข้าและบันทึกข้อมูลถาวรสำเร็จ (เพิ่มใหม่ ${addedCount} แห่ง · อัปเดต ${updatedCount} แห่ง)`
+      );
+    } catch (err) {
+      setHasUnsavedHospitalChanges(true);
+      const msg =
+        err instanceof Error
+          ? 'นำเข้าลงตารางแล้ว แต่บันทึกขึ้นระบบฐานข้อมูลไม่สำเร็จ กรุณากดปุ่ม "บันทึกข้อมูล" ในหน้าทะเบียน'
+          : 'ไม่สามารถบันทึกข้อมูลได้';
+      triggerToast(msg);
+      throw err;
+    } finally {
+      setHospitalsSaving(false);
+    }
   };
 
-  const handleClearAllHospitals = () => {
+  const handleSaveAllHospitalsToFirestore = async () => {
+    if (!currentRole.canImport && !currentRole.isCentralAdmin) {
+      triggerToast('เฉพาะ Admin ส่วนกลางเท่านั้นที่บันทึกข้อมูลทะเบียนได้');
+      return;
+    }
+    setHospitalsSaving(true);
+    try {
+      if (hospitals.length === 0) {
+        await deleteAllHospitalsFromFirestore([]);
+      } else {
+        await saveHospitalsBatchToFirestore(hospitals);
+      }
+      const formattedNow = formatCurrentThaiTime();
+      setLastUpdated(formattedNow);
+      setHospitalsSavedAtLabel(formattedNow);
+      setHasUnsavedHospitalChanges(false);
+      triggerToast(
+        `บันทึกข้อมูลทะเบียนโรงพยาบาล ${hospitals.length.toLocaleString()} แห่งเข้าสู่ระบบถาวรสำเร็จ`
+      );
+    } catch (err) {
+      console.error('Explicit hospital batch save failed:', err);
+      triggerToast('บันทึกข้อมูลเข้าสู่ระบบไม่สำเร็จ กรุณาตรวจสอบสิทธิ์การเชื่อมต่อแล้วลองอีกครั้ง');
+    } finally {
+      setHospitalsSaving(false);
+    }
+  };
+
+  const handleClearAllHospitals = async () => {
     if (!currentRole.canImport) {
       triggerToast('เฉพาะ Admin ส่วนกลางเท่านั้นที่ล้างข้อมูลทะเบียนได้');
       return;
     }
+    const idsToDelete = hospitals.map((h) => h.id);
+    hasClearedHospitalsRef.current = true;
     setHospitals([]);
     setSelectedHospital(null);
-    triggerToast('ลบข้อมูลโรงพยาบาลทั้งหมดเหลือ 0 แห่งแล้ว พร้อมนำเข้าไฟล์ Excel ใหม่');
+    setHospitalsSaving(true);
+    try {
+      await deleteAllHospitalsFromFirestore(idsToDelete);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify([]));
+      setHasUnsavedHospitalChanges(false);
+      setHospitalsSavedAtLabel(formatCurrentThaiTime());
+      triggerToast('ลบข้อมูลโรงพยาบาลทั้งหมดออกจากฐานข้อมูลเหลือ 0 แห่งแล้ว');
+    } catch (err) {
+      console.error('Failed to delete hospitals from Firestore:', err);
+      setHasUnsavedHospitalChanges(true);
+      triggerToast('ล้างข้อมูลหน้าจอแล้ว แต่ไม่สามารถลบออกจากฐานข้อมูลได้ กรุณาลองอีกครั้ง');
+    } finally {
+      setHospitalsSaving(false);
+    }
   };
 
   const handleRoleChange = (newRole: RoleConfig) => {
@@ -448,7 +594,11 @@ export default function App() {
 
   // 1. Direct Save: ONLY for Central Admin
   const handleDirectSave = (savedHospital: HospitalContract, _auditEntry: AuditLogEntry) => {
-    const normalizedHospital = enrichHospitalAnalytics(savedHospital, 0);
+    const normalizedHospital = enrichHospitalAnalytics(
+      { ...savedHospital, id: sanitizeHospitalDocId(savedHospital.id) },
+      0
+    );
+    hasClearedHospitalsRef.current = false;
     setHospitals((prev) => {
       const existingIdx = prev.findIndex((h) => h.id === normalizedHospital.id);
       if (existingIdx >= 0) {
@@ -467,6 +617,7 @@ export default function App() {
       setSelectedHospital(normalizedHospital);
     }
 
+    persistSingleHospitalAsync(normalizedHospital);
     triggerToast(`บันทึกข้อมูล ${normalizedHospital.name} สำเร็จ`);
   };
 
@@ -506,12 +657,14 @@ export default function App() {
     const finalHospitalToSave = enrichHospitalAnalytics(
       {
         ...req.proposedData,
+        id: sanitizeHospitalDocId(req.proposedData.id),
         lastUpdated: 'อนุมัติโดยส่วนกลาง',
         auditLogs: [auditEntry, ...(req.proposedData.auditLogs || [])],
       },
       0
     );
 
+    hasClearedHospitalsRef.current = false;
     // Update main database
     setHospitals((prev) => {
       const idx = prev.findIndex((h) => h.id === req.hospitalId || h.hcode === req.hcode);
@@ -523,6 +676,7 @@ export default function App() {
         return [finalHospitalToSave, ...prev];
       }
     });
+    persistSingleHospitalAsync(finalHospitalToSave);
 
     // Update request status to approved
     setPendingRequests((prev) =>
@@ -651,13 +805,17 @@ export default function App() {
       action: 'แจ้งขอเอกสารจากส่วนกลาง',
       changesSummary: `แจ้งขอเอกสาร (${newReq.requestNumber})${refText}${stampText}${bgText}${deliveryText}`,
     };
-    setHospitals((prev) =>
-      prev.map((h) =>
-        h.id === newReq.hospitalId
-          ? { ...h, auditLogs: [auditEntry, ...(h.auditLogs || [])] }
-          : h
-      )
-    );
+    const targetHosp = hospitals.find((h) => h.id === newReq.hospitalId);
+    if (targetHosp) {
+      const updatedTargetHosp: HospitalContract = {
+        ...targetHosp,
+        auditLogs: [auditEntry, ...(targetHosp.auditLogs || [])],
+      };
+      setHospitals((prev) =>
+        prev.map((h) => (h.id === newReq.hospitalId ? updatedTargetHosp : h))
+      );
+      persistSingleHospitalAsync(updatedTargetHosp);
+    }
     triggerToast(`ส่งคำขอ ${newReq.requestNumber} (${newReq.hospitalName}) สำเร็จ`);
   };
 
@@ -699,33 +857,40 @@ export default function App() {
             ? `ลงนามและจัดส่งไปรษณีย์ ${updatedReq.courierName} (${updatedReq.trackingNumber})${stampNote}${bgNote} ถึง ${updatedReq.hospitalName}`
             : `อัปเดตเอกสาร/อากร/BG (${updatedReq.requestNumber})${stampNote}${bgNote} แล้ว`,
       };
-      setHospitals((prev) =>
-        prev.map((h) => {
-          if (h.id !== updatedReq.hospitalId) return h;
-          return {
-            ...h,
-            stampDutyStatus: shouldSyncStampStatus ? 'ชำระ e-Stamp แล้ว' : h.stampDutyStatus,
-            hasBankGuarantee: shouldSyncBgStatus ? true : h.hasBankGuarantee,
-            bankGuarantee: shouldSyncBgStatus && bgInfo
+      const targetHosp = hospitals.find((h) => h.id === updatedReq.hospitalId);
+      if (targetHosp) {
+        const updatedTargetHosp: HospitalContract = {
+          ...targetHosp,
+          stampDutyStatus: shouldSyncStampStatus ? 'ชำระ e-Stamp แล้ว' : targetHosp.stampDutyStatus,
+          hasBankGuarantee: shouldSyncBgStatus ? true : targetHosp.hasBankGuarantee,
+          bankGuarantee:
+            shouldSyncBgStatus && bgInfo
               ? {
-                  bgNumber: bgInfo.issuedBgNumber || h.bankGuarantee?.bgNumber || `BG-${updatedReq.hcode}`,
+                  bgNumber:
+                    bgInfo.issuedBgNumber ||
+                    targetHosp.bankGuarantee?.bgNumber ||
+                    `BG-${updatedReq.hcode}`,
                   bankName: bgInfo.issuedBankName || bgInfo.preferredBank,
                   guaranteeAmount: bgInfo.guaranteeAmount,
                   guaranteePercent: bgInfo.guaranteePercent,
-                  invitationDocNumber: bgInfo.invitationDocNumber || h.bankGuarantee?.invitationDocNumber,
+                  invitationDocNumber:
+                    bgInfo.invitationDocNumber || targetHosp.bankGuarantee?.invitationDocNumber,
                   issueDate: bgInfo.bgStartDate || new Date().toISOString().slice(0, 10),
                   expiryDate: bgInfo.bgExpiryDate,
                   status: 'ค้ำประกันอยู่ (Active)',
-                  fileName: bgInfo.bgFileName || h.bankGuarantee?.fileName,
+                  fileName: bgInfo.bgFileName || targetHosp.bankGuarantee?.fileName,
                   uploadedAt: updatedReq.shippedAt || updatedReq.requestedAt,
                   uploadedBy: currentRole.name,
-                  notes: bgInfo.bgNotes || h.bankGuarantee?.notes,
+                  notes: bgInfo.bgNotes || targetHosp.bankGuarantee?.notes,
                 }
-              : h.bankGuarantee,
-            auditLogs: [auditEntry, ...(h.auditLogs || [])],
-          };
-        })
-      );
+              : targetHosp.bankGuarantee,
+          auditLogs: [auditEntry, ...(targetHosp.auditLogs || [])],
+        };
+        setHospitals((prev) =>
+          prev.map((h) => (h.id === updatedReq.hospitalId ? updatedTargetHosp : h))
+        );
+        persistSingleHospitalAsync(updatedTargetHosp);
+      }
     }
     triggerToast(toastMessage);
   };
@@ -925,6 +1090,11 @@ export default function App() {
                 onOpenImportModal={handleOpenImportModal}
                 onOpenExportModal={handleOpenExportModal}
                 onClearAllHospitals={handleClearAllHospitals}
+                onSaveHospitalsToCloud={handleSaveAllHospitalsToFirestore}
+                isSavingHospitals={hospitalsSaving}
+                isLoadingHospitals={hospitalsLoading}
+                hasUnsavedChanges={hasUnsavedHospitalChanges}
+                lastSavedLabel={hospitalsSavedAtLabel}
               />
             )}
 
@@ -941,6 +1111,7 @@ export default function App() {
                   if (selectedHospital?.id === updatedHospital.id) {
                     setSelectedHospital(updatedHospital);
                   }
+                  persistSingleHospitalAsync(updatedHospital);
                   triggerToast(toastMessage);
                 }}
               />
@@ -989,35 +1160,35 @@ export default function App() {
                 currentRole={currentRole}
                 onSelectHospital={setSelectedHospital}
                 onRecordStampPayment={(hospitalId, evidence) => {
+                  const target = hospitals.find((h) => h.id === hospitalId);
+                  if (!target) return;
+                  const updatedHosp: HospitalContract = {
+                    ...target,
+                    stampDutyStatus: 'ชำระ e-Stamp แล้ว',
+                    stampPaymentEvidence: evidence,
+                    documents: {
+                      ...target.documents,
+                      contractAgreement: {
+                        ...target.documents.contractAgreement,
+                        stampDutyNumber: evidence.receiptOrSerialNumber,
+                      },
+                    },
+                    auditLogs: [
+                      {
+                        id: `LOG-STAMP-${Date.now()}`,
+                        timestamp: evidence.paidAt,
+                        editorName: evidence.paidBy,
+                        editorRole: currentRole.badge,
+                        action: 'ชำระอากรแสตมป์ & แนบ อ.ส.9',
+                        changesSummary: `ชำระอากรแสตมป์ ${evidence.paidAmount.toLocaleString()} บาท (เลขที่ ${evidence.receiptOrSerialNumber}) พร้อมแนบ อ.ส.9 (${evidence.os9FileName}) และใบเสร็จ (${evidence.receiptFileName})`,
+                      },
+                      ...target.auditLogs,
+                    ],
+                  };
                   setHospitals((prev) =>
-                    prev.map((h) =>
-                      h.id === hospitalId
-                        ? {
-                            ...h,
-                            stampDutyStatus: 'ชำระ e-Stamp แล้ว',
-                            stampPaymentEvidence: evidence,
-                            documents: {
-                              ...h.documents,
-                              contractAgreement: {
-                                ...h.documents.contractAgreement,
-                                stampDutyNumber: evidence.receiptOrSerialNumber,
-                              },
-                            },
-                            auditLogs: [
-                              {
-                                id: `LOG-STAMP-${Date.now()}`,
-                                timestamp: evidence.paidAt,
-                                editorName: evidence.paidBy,
-                                editorRole: currentRole.badge,
-                                action: 'ชำระอากรแสตมป์ & แนบ อ.ส.9',
-                                changesSummary: `ชำระอากรแสตมป์ ${evidence.paidAmount.toLocaleString()} บาท (เลขที่ ${evidence.receiptOrSerialNumber}) พร้อมแนบ อ.ส.9 (${evidence.os9FileName}) และใบเสร็จ (${evidence.receiptFileName})`,
-                              },
-                              ...h.auditLogs,
-                            ],
-                          }
-                        : h
-                    )
+                    prev.map((h) => (h.id === hospitalId ? updatedHosp : h))
                   );
+                  persistSingleHospitalAsync(updatedHosp);
                   triggerToast(`บันทึกการชำระอากรแสตมป์และหลักฐาน อ.ส.9 + ใบเสร็จเรียบร้อยแล้ว`);
                 }}
               />
@@ -1127,7 +1298,24 @@ export default function App() {
           currentRole={currentRole}
           onClose={() => setIsGoogleSheetsSyncOpen(false)}
           onApplyDeductions={(updatedHospitals, summary) => {
+            const changed = updatedHospitals.filter((uh) => {
+              const prev = hospitals.find((ph) => ph.id === uh.id);
+              return !prev || prev !== uh;
+            });
             setHospitals(updatedHospitals);
+            if (changed.length > 0 && isAuthenticated && auth.currentUser) {
+              setHospitalsSaving(true);
+              void saveHospitalsBatchToFirestore(changed)
+                .then(() => {
+                  setHasUnsavedHospitalChanges(false);
+                  setHospitalsSavedAtLabel(formatCurrentThaiTime());
+                })
+                .catch((err) => {
+                  console.error('Failed to persist billing deductions:', err);
+                  setHasUnsavedHospitalChanges(true);
+                })
+                .finally(() => setHospitalsSaving(false));
+            }
             triggerToast(`ตัดยอดวางบิลสำเร็จ ${summary.count} โรงพยาบาล รวมยอดเงิน ${summary.totalAmount.toLocaleString()} บาท เรียบร้อยแล้ว`);
           }}
         />

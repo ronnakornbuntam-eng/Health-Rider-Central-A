@@ -18,8 +18,19 @@ import {
   query,
   where,
   onSnapshot,
+  writeBatch,
+  getDocs,
+  deleteDoc,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import type {
+  HospitalContract,
+  AttachedFileItem,
+  AuditLogEntry,
+  MonthlyBillingRecord,
+  BankGuaranteeInfo,
+  StampPaymentEvidence,
+} from './data/contractsData';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -466,5 +477,563 @@ export async function requestQuotationRevisionByCentral(params: {
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+const VALID_THAI_REGIONS: ReadonlyArray<ThaiRegionName> = [
+  'ภาคกลาง',
+  'ภาคเหนือ',
+  'ภาคตะวันออกเฉียงเหนือ',
+  'ภาคตะวันออก',
+  'ภาคตะวันตก',
+  'ภาคใต้',
+];
+
+const VALID_STATUS_RISKS: ReadonlyArray<HospitalContract['statusRisk']> = [
+  'critical',
+  'warning',
+  'normal',
+  'over_budget',
+];
+
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+export function sanitizeHospitalDocId(rawId: string, fallbackIndex = 0): string {
+  const cleaned = String(rawId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 128);
+  if (cleaned.length > 0) return cleaned;
+  return `hosp-${Date.now()}-${fallbackIndex}`;
+}
+
+function safeNum(val: unknown): number {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function safeStr(val: unknown, maxLen: number, fallback = ''): string {
+  const s = typeof val === 'string' ? val : val == null ? fallback : String(val);
+  return s.slice(0, maxLen);
+}
+
+function buildHospitalFirestorePayload(
+  hospital: HospitalContract,
+  ownerUid: string,
+  ownerEmail: string,
+  createdAtValue: unknown,
+  fallbackIndex = 0
+): { docId: string; payload: Record<string, unknown> } {
+  const docId = sanitizeHospitalDocId(hospital.id, fallbackIndex);
+  const region: ThaiRegionName = VALID_THAI_REGIONS.includes(hospital.region)
+    ? hospital.region
+    : 'ภาคกลาง';
+  const statusRisk: HospitalContract['statusRisk'] = VALID_STATUS_RISKS.includes(hospital.statusRisk)
+    ? hospital.statusRisk
+    : 'normal';
+
+  const cleanAttachedFiles: AttachedFileItem[] = (Array.isArray(hospital.attachedFiles)
+    ? hospital.attachedFiles
+    : []
+  )
+    .slice(0, 50)
+    .map((f, idx) =>
+      stripUndefinedDeep({
+        id: safeStr(f?.id, 128, `file-${idx}`),
+        name: safeStr(f?.name, 200, 'document'),
+        category: f?.category || 'เอกสารแนบท้ายอื่น ๆ',
+        fileSize: safeStr(f?.fileSize, 40, '-'),
+        uploadDate: safeStr(f?.uploadDate, 60, '-'),
+        uploadedBy: safeStr(f?.uploadedBy, 120, 'Admin'),
+        ...(typeof f?.fileUrl === 'string' && f.fileUrl.length <= 200000
+          ? { fileUrl: f.fileUrl }
+          : {}),
+      })
+    );
+
+  const cleanAuditLogs: AuditLogEntry[] = (Array.isArray(hospital.auditLogs)
+    ? hospital.auditLogs
+    : []
+  )
+    .slice(0, 100)
+    .map((log, idx) =>
+      stripUndefinedDeep({
+        id: safeStr(log?.id, 128, `audit-${idx}`),
+        timestamp: safeStr(log?.timestamp, 80, '-'),
+        editorName: safeStr(log?.editorName, 160, 'Admin'),
+        editorRole: safeStr(log?.editorRole, 120, 'Admin'),
+        action: log?.action || 'แก้ไขข้อมูลสัญญา',
+        changesSummary: safeStr(log?.changesSummary, 500, '-'),
+        ...(log?.details ? { details: stripUndefinedDeep(log.details) } : {}),
+      })
+    );
+
+  const docsQt = hospital.documents?.qt;
+  const docsPo = hospital.documents?.po;
+  const docsTor = hospital.documents?.tor;
+  const docsContract = hospital.documents?.contractAgreement;
+  const docsMemo = hospital.documents?.memo;
+
+  const cleanDocuments: Record<string, unknown> = {
+    qt: {
+      docNumber: safeStr(docsQt?.docNumber, 80, '-'),
+      date: safeStr(docsQt?.date, 40, '-'),
+      amount: safeNum(docsQt?.amount),
+      title: safeStr(docsQt?.title, 200, '-'),
+      status: docsQt?.status || 'อนุมัติแล้ว',
+      approvedBy: safeStr(docsQt?.approvedBy, 120, '-'),
+      itemsCount: safeNum(docsQt?.itemsCount),
+      unitPricePerTrip: safeNum(docsQt?.unitPricePerTrip),
+    },
+    po: {
+      docNumber: safeStr(docsPo?.docNumber, 80, '-'),
+      date: safeStr(docsPo?.date, 40, '-'),
+      amount: safeNum(docsPo?.amount),
+      title: safeStr(docsPo?.title, 200, '-'),
+      status: docsPo?.status || 'ออกใบสั่งซื้อแล้ว',
+      disbursementPeriod: safeStr(docsPo?.disbursementPeriod, 80, '-'),
+      paymentTerms: safeStr(docsPo?.paymentTerms, 120, '-'),
+    },
+    tor: {
+      docNumber: safeStr(docsTor?.docNumber, 80, '-'),
+      version: safeStr(docsTor?.version, 40, '-'),
+      effectiveDate: safeStr(docsTor?.effectiveDate, 40, '-'),
+      scopeSummary: safeStr(docsTor?.scopeSummary, 400, '-'),
+      serviceRadiusKm: safeNum(docsTor?.serviceRadiusKm),
+      slaHours: safeNum(docsTor?.slaHours),
+      penaltyPerLateHour: safeNum(docsTor?.penaltyPerLateHour),
+    },
+    contractAgreement: {
+      contractNumber: safeStr(docsContract?.contractNumber, 80, '-'),
+      signedDate: safeStr(docsContract?.signedDate, 40, '-'),
+      effectiveStartDate: safeStr(docsContract?.effectiveStartDate, 40, '-'),
+      effectiveEndDate: safeStr(docsContract?.effectiveEndDate, 40, '-'),
+      stampDutyNumber: safeStr(docsContract?.stampDutyNumber, 80, '-'),
+    },
+  };
+
+  if (docsMemo) {
+    cleanDocuments.memo = stripUndefinedDeep({
+      docNumber: safeStr(docsMemo.docNumber, 80, '-'),
+      date: safeStr(docsMemo.date, 40, '-'),
+      subject: safeStr(docsMemo.subject, 200, '-'),
+      department: safeStr(docsMemo.department, 120, '-'),
+      amount: safeNum(docsMemo.amount),
+      status: docsMemo.status || 'อนุมัติแล้ว',
+      ...(docsMemo.approvedBy !== undefined
+        ? { approvedBy: safeStr(docsMemo.approvedBy, 120) }
+        : {}),
+    });
+  }
+
+  const payload: Record<string, unknown> = {
+    id: docId,
+    ownerUid,
+    ownerEmail,
+    hcode: safeStr(hospital.hcode, 40),
+    cusCode: safeStr(hospital.cusCode, 60),
+    contractNumber: safeStr(hospital.contractNumber, 80),
+    name: safeStr(hospital.name, 200) || 'ไม่ระบุชื่อโรงพยาบาล',
+    hospitalType: safeStr(hospital.hospitalType, 60, 'รพ.ทั่วไป (S/M1)'),
+    contractCategory: safeStr(hospital.contractCategory, 120, 'สัญญาจ้าง'),
+    contractStartDate: safeStr(hospital.contractStartDate, 40),
+    contractExpiryDate: safeStr(hospital.contractExpiryDate, 40),
+    contractDuration: safeStr(hospital.contractDuration, 60),
+    daysUntilExpiry: safeNum(hospital.daysUntilExpiry),
+    contractStatus: safeStr(hospital.contractStatus, 60, 'มีผลบังคับใช้ (Active)'),
+    province: safeStr(hospital.province, 80),
+    region,
+    address: {
+      fullAddress: safeStr(hospital.address?.fullAddress, 400),
+      subdistrict: safeStr(hospital.address?.subdistrict, 100),
+      district: safeStr(hospital.address?.district, 100),
+      province: safeStr(hospital.address?.province || hospital.province, 80),
+      postalCode: safeStr(hospital.address?.postalCode, 20),
+    },
+    hospitalPhone: safeStr(hospital.hospitalPhone, 60),
+    hospitalDirector: safeStr(hospital.hospitalDirector, 120),
+    hospitalCoordinator: safeStr(hospital.hospitalCoordinator, 120),
+    totalBudget: safeNum(hospital.totalBudget),
+    spentBudget: safeNum(hospital.spentBudget),
+    remainingBudget: safeNum(hospital.remainingBudget),
+    spentPercent: safeNum(hospital.spentPercent),
+    poAmount: safeNum(hospital.poAmount),
+    dailyBurnRate: safeNum(hospital.dailyBurnRate),
+    estimatedRunoutDays: safeNum(hospital.estimatedRunoutDays),
+    amName: safeStr(hospital.amName, 120),
+    amPhone: safeStr(hospital.amPhone, 60),
+    amEmail: safeStr(hospital.amEmail, 160),
+    statusRisk,
+    legalStatus: safeStr(hospital.legalStatus, 80, 'ปกติ (สมบูรณ์)'),
+    stampDutyStatus: safeStr(hospital.stampDutyStatus, 80, 'รอชำระอากร'),
+    monthlyTransactions: safeNum(hospital.monthlyTransactions),
+    lastUpdated: safeStr(hospital.lastUpdated, 80, 'อัปเดตล่าสุด'),
+    documents: cleanDocuments,
+    attachedFiles: cleanAttachedFiles,
+    auditLogs: cleanAuditLogs,
+    createdAt: createdAtValue,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (hospital.healthDistrict !== undefined) {
+    payload.healthDistrict = safeStr(hospital.healthDistrict, 60);
+  }
+  if (
+    hospital.contractBillingType === 'annual_budget' ||
+    hospital.contractBillingType === 'monthly_billing'
+  ) {
+    payload.contractBillingType = hospital.contractBillingType;
+  }
+  if (hospital.fiscalYear === '2570') {
+    payload.fiscalYear = '2570';
+  }
+  if (
+    hospital.procurementDocKind === 'contract' ||
+    hospital.procurementDocKind === 'po' ||
+    hospital.procurementDocKind === 'memo'
+  ) {
+    payload.procurementDocKind = hospital.procurementDocKind;
+  }
+  if (typeof hospital.hasPendingChanges === 'boolean') {
+    payload.hasPendingChanges = hospital.hasPendingChanges;
+  }
+  if (hospital.pendingChangeId !== undefined) {
+    payload.pendingChangeId = safeStr(hospital.pendingChangeId, 128);
+  }
+  if (
+    hospital.serviceUsageStatus === 'active' ||
+    hospital.serviceUsageStatus === 'cancelled'
+  ) {
+    payload.serviceUsageStatus = hospital.serviceUsageStatus;
+  }
+  if (hospital.cancelledDate !== undefined) {
+    payload.cancelledDate = safeStr(hospital.cancelledDate, 40);
+  }
+  if (hospital.cancelledReason !== undefined) {
+    payload.cancelledReason = safeStr(hospital.cancelledReason, 300);
+  }
+  if (hospital.alertType !== undefined) {
+    payload.alertType = safeStr(hospital.alertType, 80);
+  }
+  if (hospital.alertDescription !== undefined) {
+    payload.alertDescription = safeStr(hospital.alertDescription, 400);
+  }
+  if (hospital.systemRecommendation !== undefined) {
+    payload.systemRecommendation = safeStr(hospital.systemRecommendation, 400);
+  }
+  if (typeof hospital.hasBankGuarantee === 'boolean') {
+    payload.hasBankGuarantee = hospital.hasBankGuarantee;
+  }
+  if (hospital.bankGuarantee) {
+    const bg: BankGuaranteeInfo = hospital.bankGuarantee;
+    payload.bankGuarantee = stripUndefinedDeep({
+      bgNumber: safeStr(bg.bgNumber, 80),
+      bankName: safeStr(bg.bankName, 120),
+      guaranteeAmount: safeNum(bg.guaranteeAmount),
+      guaranteePercent: safeNum(bg.guaranteePercent),
+      ...(bg.invitationDocNumber !== undefined
+        ? { invitationDocNumber: safeStr(bg.invitationDocNumber, 120) }
+        : {}),
+      issueDate: safeStr(bg.issueDate, 40),
+      expiryDate: safeStr(bg.expiryDate, 40),
+      status: bg.status,
+      ...(bg.fileName !== undefined ? { fileName: safeStr(bg.fileName, 200) } : {}),
+      ...(bg.fileSize !== undefined ? { fileSize: safeStr(bg.fileSize, 40) } : {}),
+      ...(bg.fileUrl !== undefined && bg.fileUrl.length <= 200000
+        ? { fileUrl: bg.fileUrl }
+        : {}),
+      ...(bg.uploadedAt !== undefined ? { uploadedAt: safeStr(bg.uploadedAt, 80) } : {}),
+      ...(bg.uploadedBy !== undefined ? { uploadedBy: safeStr(bg.uploadedBy, 120) } : {}),
+      ...(bg.notes !== undefined ? { notes: safeStr(bg.notes, 300) } : {}),
+    });
+  }
+  if (hospital.stampPaymentEvidence) {
+    const ev: StampPaymentEvidence = hospital.stampPaymentEvidence;
+    payload.stampPaymentEvidence = stripUndefinedDeep({
+      paymentMethod: ev.paymentMethod,
+      receiptOrSerialNumber: safeStr(ev.receiptOrSerialNumber, 120),
+      paidAmount: safeNum(ev.paidAmount),
+      paidAt: safeStr(ev.paidAt, 80),
+      paidBy: safeStr(ev.paidBy, 120),
+      os9FileName: safeStr(ev.os9FileName, 200),
+      ...(ev.os9FileDataUrl !== undefined && ev.os9FileDataUrl.length <= 200000
+        ? { os9FileDataUrl: ev.os9FileDataUrl }
+        : {}),
+      receiptFileName: safeStr(ev.receiptFileName, 200),
+      ...(ev.receiptFileDataUrl !== undefined && ev.receiptFileDataUrl.length <= 200000
+        ? { receiptFileDataUrl: ev.receiptFileDataUrl }
+        : {}),
+      ...(ev.notes !== undefined ? { notes: safeStr(ev.notes, 300) } : {}),
+    });
+  }
+  if (Array.isArray(hospital.monthlyBillings)) {
+    const cleanBillings: MonthlyBillingRecord[] = hospital.monthlyBillings
+      .slice(0, 200)
+      .map((b, idx) =>
+        stripUndefinedDeep({
+          id: safeStr(b?.id, 128, `bill-${idx}`),
+          month: safeStr(b?.month, 40),
+          invoiceNumber: safeStr(b?.invoiceNumber, 80),
+          billingDate: safeStr(b?.billingDate, 40),
+          amount: safeNum(b?.amount),
+          tripsCount: safeNum(b?.tripsCount),
+          status: b?.status || 'หักจากวงเงินแล้ว',
+          source: b?.source || 'manual',
+          ...(b?.deductedAt !== undefined ? { deductedAt: safeStr(b.deductedAt, 80) } : {}),
+          ...(b?.deductedBy !== undefined ? { deductedBy: safeStr(b.deductedBy, 120) } : {}),
+          ...(b?.sheetRowIndex !== undefined ? { sheetRowIndex: safeNum(b.sheetRowIndex) } : {}),
+          ...(b?.notes !== undefined ? { notes: safeStr(b.notes, 300) } : {}),
+        })
+      );
+    payload.monthlyBillings = cleanBillings;
+  }
+
+  return { docId, payload };
+}
+
+function docDataToHospitalContract(docId: string, d: Record<string, unknown>): HospitalContract {
+  const {
+    ownerUid: _ownerUid,
+    ownerEmail: _ownerEmail,
+    createdAt: _createdAt,
+    updatedAt: _updatedAt,
+    ...rest
+  } = d;
+  return {
+    ...(rest as unknown as HospitalContract),
+    id: String(rest.id || docId),
+  };
+}
+
+export function subscribeHospitals(
+  uid: string,
+  canListAll: boolean,
+  onData: (records: HospitalContract[]) => void,
+  onError?: (errorMessage: string) => void
+): () => void {
+  const path = 'hospitals';
+  let activeUnsub: (() => void) | null = null;
+  let isDisposed = false;
+
+  const attachListener = (useListAll: boolean) => {
+    if (isDisposed) return;
+    if (activeUnsub) {
+      activeUnsub();
+      activeUnsub = null;
+    }
+
+    const q = useListAll
+      ? query(collection(db, path))
+      : query(collection(db, path), where('ownerUid', '==', uid));
+
+    activeUnsub = onSnapshot(
+      q,
+      (snapshot) => {
+        const mapped = snapshot.docs.map((docSnap) => {
+          const d = docSnap.data() as Record<string, unknown>;
+          const updatedAtObj = d.updatedAt as { toMillis?: () => number } | undefined;
+          const sortTs =
+            updatedAtObj && typeof updatedAtObj.toMillis === 'function'
+              ? updatedAtObj.toMillis()
+              : 0;
+          return {
+            sortTs,
+            hospital: docDataToHospitalContract(docSnap.id, d),
+          };
+        });
+        mapped.sort((a, b) => b.sortTs - a.sortTs || a.hospital.name.localeCompare(b.hospital.name, 'th'));
+        onData(mapped.map((m) => m.hospital));
+      },
+      (error) => {
+        const errCode = (error as { code?: string })?.code || '';
+        if (useListAll && errCode === 'permission-denied') {
+          attachListener(false);
+          return;
+        }
+        console.error('Hospitals subscription error:', error);
+        onError?.(error.message);
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch {
+          // Already surfaced via onError callback
+        }
+      }
+    );
+  };
+
+  attachListener(canListAll);
+
+  return () => {
+    isDisposed = true;
+    if (activeUnsub) {
+      activeUnsub();
+      activeUnsub = null;
+    }
+  };
+}
+
+async function fetchExistingHospitalMetaMap(
+  uid: string
+): Promise<Map<string, { ownerUid: string; ownerEmail: string; createdAt: unknown }>> {
+  const metaMap = new Map<string, { ownerUid: string; ownerEmail: string; createdAt: unknown }>();
+  const colRef = collection(db, 'hospitals');
+  let snap;
+  try {
+    snap = await getDocs(query(colRef));
+  } catch {
+    snap = await getDocs(query(colRef, where('ownerUid', '==', uid)));
+  }
+  snap.docs.forEach((docSnap) => {
+    const d = docSnap.data();
+    metaMap.set(docSnap.id, {
+      ownerUid: String(d.ownerUid || uid),
+      ownerEmail: String(d.ownerEmail || auth.currentUser?.email || ''),
+      createdAt: d.createdAt,
+    });
+  });
+  return metaMap;
+}
+
+export async function saveSingleHospitalToFirestore(
+  hospital: HospitalContract
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('กรุณาเข้าสู่ระบบด้วยบัญชี Gmail ก่อนบันทึกข้อมูลโรงพยาบาล');
+  }
+
+  const docId = sanitizeHospitalDocId(hospital.id);
+  const path = `hospitals/${docId}`;
+  const docRef = doc(db, 'hospitals', docId);
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    const existingData = existingSnap.exists() ? existingSnap.data() : null;
+    const ownerUid = existingData ? String(existingData.ownerUid || user.uid) : user.uid;
+    const ownerEmail = existingData
+      ? String(existingData.ownerEmail || user.email)
+      : user.email.slice(0, 160);
+    const createdAtValue = existingData?.createdAt ?? serverTimestamp();
+
+    const { payload } = buildHospitalFirestorePayload(
+      { ...hospital, id: docId },
+      ownerUid,
+      ownerEmail,
+      createdAtValue
+    );
+
+    await setDoc(docRef, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveHospitalsBatchToFirestore(
+  hospitalsList: HospitalContract[]
+): Promise<number> {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('กรุณาเข้าสู่ระบบด้วยบัญชี Gmail ก่อนบันทึกข้อมูลโรงพยาบาล');
+  }
+  if (hospitalsList.length === 0) return 0;
+
+  const path = 'hospitals';
+  try {
+    const existingMetaMap = await fetchExistingHospitalMetaMap(user.uid);
+    const BATCH_LIMIT = 400;
+    let savedCount = 0;
+
+    for (let i = 0; i < hospitalsList.length; i += BATCH_LIMIT) {
+      const chunk = hospitalsList.slice(i, i + BATCH_LIMIT);
+      const batch = writeBatch(db);
+
+      chunk.forEach((hosp, chunkIdx) => {
+        const docId = sanitizeHospitalDocId(hosp.id, i + chunkIdx);
+        const existingMeta = existingMetaMap.get(docId);
+        const ownerUid = existingMeta ? existingMeta.ownerUid : user.uid;
+        const ownerEmail = existingMeta
+          ? existingMeta.ownerEmail
+          : user.email!.slice(0, 160);
+        const createdAtValue = existingMeta?.createdAt ?? serverTimestamp();
+
+        const { payload } = buildHospitalFirestorePayload(
+          { ...hosp, id: docId },
+          ownerUid,
+          ownerEmail,
+          createdAtValue,
+          i + chunkIdx
+        );
+
+        batch.set(doc(db, 'hospitals', docId), payload);
+        savedCount++;
+      });
+
+      await batch.commit();
+    }
+
+    return savedCount;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteHospitalFromFirestore(hospitalId: string): Promise<void> {
+  const docId = sanitizeHospitalDocId(hospitalId);
+  const path = `hospitals/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'hospitals', docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteAllHospitalsFromFirestore(
+  hospitalIds: string[]
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('กรุณาเข้าสู่ระบบด้วยบัญชี Gmail ก่อนล้างข้อมูลโรงพยาบาล');
+  }
+  const path = 'hospitals';
+  try {
+    const colRef = collection(db, 'hospitals');
+    let idsToDelete = hospitalIds.map((id, idx) => sanitizeHospitalDocId(id, idx));
+    try {
+      const snap = await getDocs(query(colRef));
+      const remoteIds = snap.docs.map((d) => d.id);
+      idsToDelete = Array.from(new Set([...idsToDelete, ...remoteIds]));
+    } catch {
+      const snap = await getDocs(query(colRef, where('ownerUid', '==', user.uid)));
+      const remoteIds = snap.docs.map((d) => d.id);
+      idsToDelete = Array.from(new Set([...idsToDelete, ...remoteIds]));
+    }
+
+    const BATCH_LIMIT = 400;
+    for (let i = 0; i < idsToDelete.length; i += BATCH_LIMIT) {
+      const chunk = idsToDelete.slice(i, i + BATCH_LIMIT);
+      const batch = writeBatch(db);
+      chunk.forEach((docId) => {
+        batch.delete(doc(db, 'hospitals', docId));
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
