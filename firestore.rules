@@ -37,7 +37,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerifiedGmail() && (
-        request.auth.token.email.lower() == 'ronnakorn2558@gmail.com' ||
+        request.auth.token.email.lower() in ['ronnakorn2558@gmail.com', 'ronnakornbuntam@gmail.com'] ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -287,8 +287,8 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if isValidId(userId) && isVerifiedGmail() && (isOwner(userId) || isAdmin());
-      allow list: if isVerifiedGmail() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow get: if isValidId(userId) && isVerifiedGmail() && (isAdmin() || isOwner(userId));
+      allow list: if isVerifiedGmail() && (isAdmin() || resource.data.uid == request.auth.uid);
 
       allow create: if isValidId(userId) &&
         isVerifiedGmail() &&
@@ -313,8 +313,8 @@ service cloud.firestore {
     }
 
     match /quotations/{quotationId} {
-      allow get: if isValidId(quotationId) && isVerifiedGmail() && (existing().createdByUid == request.auth.uid || isAdmin());
-      allow list: if isVerifiedGmail() && (resource.data.createdByUid == request.auth.uid || isAdmin());
+      allow get: if isValidId(quotationId) && isVerifiedGmail() && (isAdmin() || resource == null || existing().createdByUid == request.auth.uid);
+      allow list: if isVerifiedGmail() && (isAdmin() || resource.data.createdByUid == request.auth.uid);
 
       allow create: if isValidId(quotationId) &&
         isVerifiedGmail() &&
@@ -346,8 +346,8 @@ service cloud.firestore {
     }
 
     match /hospitals/{hospitalId} {
-      allow get: if isValidId(hospitalId) && isVerifiedGmail() && (existing().ownerUid == request.auth.uid || isAdmin());
-      allow list: if isVerifiedGmail() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+      allow get: if isValidId(hospitalId) && isVerifiedGmail() && (isAdmin() || resource == null || existing().ownerUid == request.auth.uid);
+      allow list: if isVerifiedGmail() && (isAdmin() || resource.data.ownerUid == request.auth.uid);
 
       allow create: if isValidId(hospitalId) &&
         isVerifiedGmail() &&
