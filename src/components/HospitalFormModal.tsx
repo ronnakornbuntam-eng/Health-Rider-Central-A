@@ -16,7 +16,10 @@ import {
   Send,
   Info,
   Landmark,
-  Paperclip
+  Paperclip,
+  User,
+  Phone,
+  Mail
 } from 'lucide-react';
 import { 
   HospitalContract, 
@@ -107,14 +110,15 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
     hospital?.bankGuarantee?.notes || 'หนังสือค้ำประกันสัญญา 5% ตามประกาศเชิญชวนของโรงพยาบาล'
   );
 
-  // Address
-  const [fullAddress, setFullAddress] = useState<string>(
-    hospital?.address.fullAddress || '123 หมู่ 1 ตำบลในเมือง อำเภอเมือง'
+  // Address (treat placeholder '-' as empty so users can fill clean values)
+  const cleanVal = (v?: string) => (!v || v.trim() === '-' ? '' : v.trim());
+  const [fullAddress, setFullAddress] = useState<string>(cleanVal(hospital?.address.fullAddress));
+  const [subdistrict, setSubdistrict] = useState<string>(cleanVal(hospital?.address.subdistrict));
+  const [district, setDistrict] = useState<string>(cleanVal(hospital?.address.district));
+  const [province, setProvince] = useState<string>(
+    cleanVal(hospital?.province) || (currentRole.allowedRegions[0] === 'ภาคเหนือ' ? 'เชียงใหม่' : 'กรุงเทพมหานคร')
   );
-  const [subdistrict, setSubdistrict] = useState<string>(hospital?.address.subdistrict || 'ตำบลในเมือง');
-  const [district, setDistrict] = useState<string>(hospital?.address.district || 'อำเภอเมือง');
-  const [province, setProvince] = useState<string>(hospital?.province || (currentRole.allowedRegions[0] === 'ภาคเหนือ' ? 'จ.เชียงใหม่' : 'จ.กรุงเทพมหานคร'));
-  const [postalCode, setPostalCode] = useState<string>(hospital?.address.postalCode || '10100');
+  const [postalCode, setPostalCode] = useState<string>(cleanVal(hospital?.address.postalCode));
   const [region, setRegion] = useState<HospitalContract['region']>(
     hospital?.region || (currentRole.allowedRegions[0] as HospitalContract['region']) || 'ภาคกลาง'
   );
@@ -141,10 +145,14 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
   );
 
   // Coordinator & AM
-  const [hospitalPhone, setHospitalPhone] = useState<string>(hospital?.hospitalPhone || '02-123-4567');
-  const [hospitalDirector, setHospitalDirector] = useState<string>(hospital?.hospitalDirector || 'นพ. ผู้อำนวยการโรงพยาบาล');
-  const [hospitalCoordinator, setHospitalCoordinator] = useState<string>(hospital?.hospitalCoordinator || 'ภญ. หัวหน้ากลุ่มงานเภสัชกรรม');
-  const [amName, setAmName] = useState<string>(hospital?.amName || currentRole.amName || 'ผู้ดูแลส่วนกลาง');
+  const [hospitalPhone, setHospitalPhone] = useState<string>(cleanVal(hospital?.hospitalPhone));
+  const [hospitalDirector, setHospitalDirector] = useState<string>(cleanVal(hospital?.hospitalDirector));
+  const [hospitalCoordinator, setHospitalCoordinator] = useState<string>(cleanVal(hospital?.hospitalCoordinator));
+  const [amName, setAmName] = useState<string>(
+    cleanVal(hospital?.amName) || currentRole.amName || 'ผู้ดูแลส่วนกลาง'
+  );
+  const [amPhone, setAmPhone] = useState<string>(cleanVal(hospital?.amPhone));
+  const [amEmail, setAmEmail] = useState<string>(cleanVal(hospital?.amEmail));
 
   // Attached files (PDF or PNG only)
   const [attachedFiles, setAttachedFiles] = useState<AttachedFileItem[]>(
@@ -273,6 +281,11 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
       return;
     }
 
+    if (amEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(amEmail.trim())) {
+      setErrorMsg('รูปแบบ Email ของผู้รับผิดชอบไม่ถูกต้อง (เช่น name@company.com)');
+      return;
+    }
+
     // Check regional boundary for AM
     if (!isCentral && !currentRole.allowedRegions.includes(region)) {
       setErrorMsg(`คุณไม่มีสิทธิ์จัดการข้อมูลในภูมิภาค ${region} (จำกัดเฉพาะ ${currentRole.allowedRegions.join(', ')})`);
@@ -310,18 +323,18 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
       contractDuration,
       daysUntilExpiry: Math.max(1, Math.ceil((new Date(contractExpiryDate).getTime() - new Date().getTime()) / (1000 * 60 * 60 * 24))),
       contractStatus,
-      province,
+      province: province.trim() || '-',
       region,
       address: {
-        fullAddress,
-        subdistrict,
-        district,
-        province,
-        postalCode,
+        fullAddress: fullAddress.trim() || (province.trim() ? `จังหวัด${province.trim()}` : '-'),
+        subdistrict: subdistrict.trim() || '-',
+        district: district.trim() || '-',
+        province: province.trim() || '-',
+        postalCode: postalCode.trim() || '-',
       },
-      hospitalPhone,
-      hospitalDirector,
-      hospitalCoordinator,
+      hospitalPhone: hospitalPhone.trim() || '-',
+      hospitalDirector: hospitalDirector.trim() || `ผู้อำนวยการ ${name.trim()}`,
+      hospitalCoordinator: hospitalCoordinator.trim() || '-',
       totalBudget: effectiveTotalBudget,
       spentBudget: hospital?.spentBudget || 0,
       remainingBudget: contractBillingType === 'monthly_billing' ? 0 : effectiveTotalBudget - (hospital?.spentBudget || 0),
@@ -329,9 +342,9 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
       poAmount: effectivePoAmount,
       dailyBurnRate: hospital?.dailyBurnRate || 3500,
       estimatedRunoutDays: hospital?.estimatedRunoutDays || 60,
-      amName: isCentral ? amName : currentRole.amName || amName,
-      amPhone: hospital?.amPhone || '081-000-0000',
-      amEmail: hospital?.amEmail || 'am@company.com',
+      amName: amName.trim() || currentRole.amName || 'ส่วนกลาง',
+      amPhone: amPhone.trim() || '-',
+      amEmail: amEmail.trim() || '-',
       statusRisk: hospital?.statusRisk || 'normal',
       legalStatus: hospital?.legalStatus || 'ปกติ (สมบูรณ์)',
       stampDutyStatus: hospital?.stampDutyStatus || 'ชำระ e-Stamp แล้ว',
@@ -1042,16 +1055,15 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
           <div className="space-y-3">
             <h4 className="font-bold text-slate-900 text-sm border-b border-slate-200 pb-1.5 flex items-center gap-1.5">
               <MapPin className="w-4 h-4 text-rose-600" />
-              <span>4. ที่อยู่ &amp; รหัสไปรษณีย์</span>
+              <span>4. ที่อยู่ รพ. &amp; รหัสไปรษณีย์</span>
             </h4>
 
             <div>
               <label className="block font-semibold text-slate-700 mb-1">
-                ที่อยู่เต็ม (เลขที่, หมู่, ถนน)
+                ที่อยู่โรงพยาบาล (เลขที่, หมู่, ถนน)
               </label>
               <textarea
                 rows={2}
-                required
                 value={fullAddress}
                 onChange={(e) => setFullAddress(e.target.value)}
                 placeholder="เช่น 84 หมู่ที่ 1 ถนนเทศบาล 4 ตำบลขลุง อำเภอขลุง จังหวัดจันทบุรี 22110"
@@ -1066,7 +1078,8 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
                   type="text"
                   value={subdistrict}
                   onChange={(e) => setSubdistrict(e.target.value)}
-                  className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md"
+                  placeholder="เช่น ตำบลในเมือง"
+                  className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md focus:outline-teal-600 focus:bg-white"
                 />
               </div>
               <div>
@@ -1075,7 +1088,8 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
                   type="text"
                   value={district}
                   onChange={(e) => setDistrict(e.target.value)}
-                  className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md"
+                  placeholder="เช่น อำเภอเมือง"
+                  className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md focus:outline-teal-600 focus:bg-white"
                 />
               </div>
               <div>
@@ -1084,29 +1098,116 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
                   type="text"
                   value={province}
                   onChange={(e) => setProvince(e.target.value)}
-                  className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md"
+                  placeholder="เช่น เชียงใหม่"
+                  className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md focus:outline-teal-600 focus:bg-white"
                 />
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">รหัสไปรษณีย์</label>
                 <input
                   type="text"
-                  required
                   value={postalCode}
                   onChange={(e) => setPostalCode(e.target.value)}
-                  placeholder="22110"
-                  className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md font-mono font-bold text-teal-800"
+                  placeholder="เช่น 22110"
+                  className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md font-mono font-bold text-teal-800 focus:outline-teal-600 focus:bg-white"
                 />
               </div>
             </div>
           </div>
 
-          {/* Section 5: เอกสารที่เกี่ยวข้อง (แนบไฟล์ บังคับ PDF หรือ PNG เท่านั้น) */}
+          {/* Section 5: ผู้รับผิดชอบ & Email ของผู้รับผิดชอบ + ข้อมูลติดต่อ รพ. */}
+          <div className="space-y-3">
+            <h4 className="font-bold text-slate-900 text-sm border-b border-slate-200 pb-1.5 flex items-center gap-1.5">
+              <User className="w-4 h-4 text-teal-700" />
+              <span>5. ผู้รับผิดชอบ (AM) &amp; ข้อมูลติดต่อโรงพยาบาล</span>
+            </h4>
+
+            <div className="p-3.5 bg-teal-50/40 rounded-xl border border-teal-200/80 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-800 mb-1 flex items-center gap-1">
+                    <User className="w-3.5 h-3.5 text-teal-700" />
+                    <span>ผู้รับผิดชอบ (AM)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={amName}
+                    onChange={(e) => setAmName(e.target.value)}
+                    placeholder="เช่น คุณสมชาย ใจดี"
+                    className="w-full p-2 bg-white border border-slate-300 rounded-md focus:outline-teal-600"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-800 mb-1 flex items-center gap-1">
+                    <Mail className="w-3.5 h-3.5 text-teal-700" />
+                    <span>Email ของผู้รับผิดชอบ</span>
+                  </label>
+                  <input
+                    type="email"
+                    value={amEmail}
+                    onChange={(e) => setAmEmail(e.target.value)}
+                    placeholder="เช่น name@company.com"
+                    className="w-full p-2 bg-white border border-slate-300 rounded-md font-mono focus:outline-teal-600"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-800 mb-1 flex items-center gap-1">
+                    <Phone className="w-3.5 h-3.5 text-teal-700" />
+                    <span>เบอร์โทรผู้รับผิดชอบ</span>
+                  </label>
+                  <input
+                    type="tel"
+                    value={amPhone}
+                    onChange={(e) => setAmPhone(e.target.value)}
+                    placeholder="เช่น 081-234-5678"
+                    className="w-full p-2 bg-white border border-slate-300 rounded-md font-mono focus:outline-teal-600"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">เบอร์ติดต่อโรงพยาบาล</label>
+                <input
+                  type="tel"
+                  value={hospitalPhone}
+                  onChange={(e) => setHospitalPhone(e.target.value)}
+                  placeholder="เช่น 02-123-4567"
+                  className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md font-mono focus:outline-teal-600 focus:bg-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">ผู้ประสานงานโรงพยาบาล</label>
+                <input
+                  type="text"
+                  value={hospitalCoordinator}
+                  onChange={(e) => setHospitalCoordinator(e.target.value)}
+                  placeholder="เช่น ภญ. หัวหน้ากลุ่มงานเภสัชกรรม"
+                  className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md focus:outline-teal-600 focus:bg-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">ผู้อำนวยการโรงพยาบาล</label>
+                <input
+                  type="text"
+                  value={hospitalDirector}
+                  onChange={(e) => setHospitalDirector(e.target.value)}
+                  placeholder="เช่น นพ. ผู้อำนวยการโรงพยาบาล"
+                  className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md focus:outline-teal-600 focus:bg-white"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Section 6: เอกสารที่เกี่ยวข้อง (แนบไฟล์ บังคับ PDF หรือ PNG เท่านั้น) */}
           <div className="space-y-3">
             <div className="flex items-center justify-between border-b border-slate-200 pb-1.5">
               <h4 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
                 <Upload className="w-4 h-4 text-teal-700" />
-                <span>5. เอกสารแนบ (.PDF / .PNG)</span>
+                <span>6. เอกสารแนบ (.PDF / .PNG)</span>
               </h4>
               <span className="text-[10px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded border border-rose-200 font-mono">
                 PDF / PNG

@@ -32,10 +32,21 @@ import {
   Trash2,
   Save,
   Loader2,
+  Mail,
+  X,
+  Check,
+  AlertCircle,
 } from 'lucide-react';
 import { HospitalContract, RoleConfig, formatTableHospitalName } from '../data/contractsData';
 
 export type QuickContractFilter = 'all' | 'has_po' | 'has_mou' | 'annual' | 'monthly' | 'has_bg';
+
+export interface QuickContactUpdatePayload {
+  address: HospitalContract['address'];
+  amName: string;
+  amPhone: string;
+  amEmail: string;
+}
 
 interface HospitalDirectorySearchProps {
   hospitals: HospitalContract[];
@@ -43,6 +54,10 @@ interface HospitalDirectorySearchProps {
   onSelectHospital: (hospital: HospitalContract) => void;
   onAddNewHospital: () => void;
   onEditHospital: (hospital: HospitalContract) => void;
+  onQuickUpdateHospitalInfo?: (
+    hospital: HospitalContract,
+    updates: QuickContactUpdatePayload
+  ) => void;
   onNavigateToFinance?: () => void;
   onOpenImportModal?: () => void;
   onOpenExportModal?: () => void;
@@ -60,6 +75,7 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
   onSelectHospital,
   onAddNewHospital,
   onEditHospital,
+  onQuickUpdateHospitalInfo,
   onNavigateToFinance,
   onOpenImportModal,
   onOpenExportModal,
@@ -71,6 +87,81 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
   lastSavedLabel = null,
 }) => {
   const [confirmClearAll, setConfirmClearAll] = useState<boolean>(false);
+  // Quick-fill Address & Responsible Person Modal state
+  const [quickEditTarget, setQuickEditTarget] = useState<HospitalContract | null>(null);
+  const [qeFullAddress, setQeFullAddress] = useState<string>('');
+  const [qeSubdistrict, setQeSubdistrict] = useState<string>('');
+  const [qeDistrict, setQeDistrict] = useState<string>('');
+  const [qeProvince, setQeProvince] = useState<string>('');
+  const [qePostalCode, setQePostalCode] = useState<string>('');
+  const [qeAmName, setQeAmName] = useState<string>('');
+  const [qeAmEmail, setQeAmEmail] = useState<string>('');
+  const [qeAmPhone, setQeAmPhone] = useState<string>('');
+  const [qeError, setQeError] = useState<string | null>(null);
+
+  const cleanText = (v?: string) => (!v || v.trim() === '-' ? '' : v.trim());
+
+  const openQuickEditModal = (hosp: HospitalContract) => {
+    setQuickEditTarget(hosp);
+    setQeFullAddress(cleanText(hosp.address?.fullAddress));
+    setQeSubdistrict(cleanText(hosp.address?.subdistrict));
+    setQeDistrict(cleanText(hosp.address?.district));
+    setQeProvince(cleanText(hosp.address?.province || hosp.province));
+    setQePostalCode(cleanText(hosp.address?.postalCode));
+    setQeAmName(cleanText(hosp.amName));
+    setQeAmEmail(cleanText(hosp.amEmail));
+    setQeAmPhone(cleanText(hosp.amPhone));
+    setQeError(null);
+  };
+
+  const handleQuickEditSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickEditTarget) return;
+    setQeError(null);
+
+    if (qeAmEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(qeAmEmail.trim())) {
+      setQeError('รูปแบบ Email ของผู้รับผิดชอบไม่ถูกต้อง (เช่น name@company.com)');
+      return;
+    }
+
+    const nextProvince = qeProvince.trim() || quickEditTarget.province || '-';
+    const updates: QuickContactUpdatePayload = {
+      address: {
+        fullAddress:
+          qeFullAddress.trim() ||
+          (nextProvince !== '-' ? `จังหวัด${nextProvince}` : '-'),
+        subdistrict: qeSubdistrict.trim() || '-',
+        district: qeDistrict.trim() || '-',
+        province: nextProvince,
+        postalCode: qePostalCode.trim() || '-',
+      },
+      amName: qeAmName.trim() || quickEditTarget.amName || 'ส่วนกลาง',
+      amPhone: qeAmPhone.trim() || '-',
+      amEmail: qeAmEmail.trim() || '-',
+    };
+
+    if (onQuickUpdateHospitalInfo) {
+      onQuickUpdateHospitalInfo(quickEditTarget, updates);
+    } else {
+      onEditHospital({
+        ...quickEditTarget,
+        province: nextProvince,
+        address: updates.address,
+        amName: updates.amName,
+        amPhone: updates.amPhone,
+        amEmail: updates.amEmail,
+      });
+    }
+    setQuickEditTarget(null);
+  };
+
+  const hasCustomAddress = (hosp: HospitalContract) => {
+    const addr = (hosp.address?.fullAddress || '').trim();
+    if (!addr || addr === '-') return false;
+    if (hosp.province && addr === `จังหวัด${hosp.province}`) return false;
+    return true;
+  };
+
   // Search and Filter states
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedRegion, setSelectedRegion] = useState<string>('all');
@@ -194,7 +285,11 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
         const matchType = h.hospitalType.toLowerCase().includes(q);
         const matchCategory = h.contractCategory.toLowerCase().includes(q);
         const matchAm = h.amName.toLowerCase().includes(q);
+        const matchAmEmail = (h.amEmail || '').toLowerCase().includes(q);
+        const matchAmPhone = (h.amPhone || '').toLowerCase().includes(q);
         const matchAddress = h.address.fullAddress.toLowerCase().includes(q);
+        const matchSubdistrict = (h.address.subdistrict || '').toLowerCase().includes(q);
+        const matchAddrDistrict = (h.address.district || '').toLowerCase().includes(q);
         const matchPostal = h.address.postalCode.includes(q);
         const matchBg = h.bankGuarantee?.bgNumber?.toLowerCase().includes(q) || h.bankGuarantee?.bankName?.toLowerCase().includes(q);
 
@@ -210,7 +305,11 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
           !matchType &&
           !matchCategory &&
           !matchAm &&
+          !matchAmEmail &&
+          !matchAmPhone &&
           !matchAddress &&
+          !matchSubdistrict &&
+          !matchAddrDistrict &&
           !matchPostal &&
           !matchBg
         ) {
@@ -476,7 +575,7 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
             type="text"
             value={searchQuery}
             onChange={(e) => handleFilterChange(setSearchQuery, e.target.value)}
-            placeholder="ค้นหาชื่อ รพ., H-Code, เลขสัญญา, PO, จังหวัด, AM..."
+            placeholder="ค้นหาชื่อ รพ., H-Code, เลขสัญญา, จังหวัด, ที่อยู่, ผู้รับผิดชอบ, Email..."
             className="w-full pl-10 pr-20 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-teal-600 focus:bg-white transition-all shadow-inner"
           />
           {searchQuery && (
@@ -649,7 +748,8 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
             <table className="w-full text-xs text-left border-collapse">
               <thead>
                 <tr className="bg-slate-100/90 text-slate-700 font-bold border-b border-slate-200">
-                  <th className="py-3 px-3.5 whitespace-nowrap">โรงพยาบาล</th>
+                  <th className="py-3 px-3.5 whitespace-nowrap">โรงพยาบาล / ที่อยู่ รพ.</th>
+                  <th className="py-3 px-3 whitespace-nowrap">ผู้รับผิดชอบ / Email</th>
                   <th className="py-3 px-3 whitespace-nowrap">ภูมิภาค</th>
                   <th className="py-3 px-3 whitespace-nowrap">ประเภท รพ.</th>
                   <th className="py-3 px-3 whitespace-nowrap">ประเภทสัญญา</th>
@@ -665,6 +765,10 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
                 {paginatedHospitals.length > 0 ? (
                   paginatedHospitals.map((hosp) => {
                     const isMonthly = hosp.contractBillingType === 'monthly_billing';
+                    const canManage =
+                      currentRole.isCentralAdmin || currentRole.allowedRegions.includes(hosp.region);
+                    const hasFullAddr = hasCustomAddress(hosp);
+                    const hasEmail = Boolean(hosp.amEmail && hosp.amEmail.trim() !== '-');
 
                     return (
                       <tr
@@ -672,8 +776,8 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
                         onClick={() => onSelectHospital(hosp)}
                         className="hover:bg-teal-50/40 transition-colors cursor-pointer group"
                       >
-                        {/* 1. โรงพยาบาล */}
-                        <td className="py-3 px-3.5">
+                        {/* 1. โรงพยาบาล & ที่อยู่ รพ. */}
+                        <td className="py-3 px-3.5 max-w-[260px]">
                           <div className="font-semibold text-slate-900 group-hover:text-teal-700 transition-colors flex items-center gap-1.5">
                             <span>{formatTableHospitalName(hosp.name)}</span>
                           </div>
@@ -696,16 +800,61 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
                               </span>
                             )}
                           </div>
+                          <div className="mt-1 flex items-center gap-1 text-[11px]" onClick={(e) => e.stopPropagation()}>
+                            <MapPin className={`w-3 h-3 shrink-0 ${hasFullAddr ? 'text-rose-600' : 'text-slate-400'}`} />
+                            {hasFullAddr ? (
+                              <span className="text-slate-600 truncate" title={hosp.address.fullAddress}>
+                                {hosp.address.fullAddress}
+                                {hosp.address.postalCode && hosp.address.postalCode !== '-' ? ` ${hosp.address.postalCode}` : ''}
+                              </span>
+                            ) : canManage ? (
+                              <button
+                                type="button"
+                                onClick={() => openQuickEditModal(hosp)}
+                                className="text-teal-700 hover:text-teal-900 hover:underline font-medium cursor-pointer"
+                              >
+                                + เติมที่อยู่ รพ.
+                              </button>
+                            ) : (
+                              <span className="text-slate-400">ยังไม่ระบุที่อยู่</span>
+                            )}
+                          </div>
                         </td>
 
-                        {/* 2. ภูมิภาค */}
+                        {/* 2. ผู้รับผิดชอบ / Email */}
+                        <td className="py-3 px-3 max-w-[200px]" onClick={(e) => e.stopPropagation()}>
+                          <div className="flex items-center gap-1.5 font-medium text-slate-900">
+                            <User className="w-3 h-3 text-teal-700 shrink-0" />
+                            <span className="truncate">{hosp.amName || '-'}</span>
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-1 text-[11px]">
+                            <Mail className={`w-3 h-3 shrink-0 ${hasEmail ? 'text-slate-500' : 'text-slate-400'}`} />
+                            {hasEmail ? (
+                              <span className="text-slate-600 font-mono truncate" title={hosp.amEmail}>
+                                {hosp.amEmail}
+                              </span>
+                            ) : canManage ? (
+                              <button
+                                type="button"
+                                onClick={() => openQuickEditModal(hosp)}
+                                className="text-teal-700 hover:text-teal-900 hover:underline font-medium cursor-pointer"
+                              >
+                                + เติม Email ผู้รับผิดชอบ
+                              </button>
+                            ) : (
+                              <span className="text-slate-400">ยังไม่ระบุ Email</span>
+                            )}
+                          </div>
+                        </td>
+
+                        {/* 3. ภูมิภาค */}
                         <td className="py-3 px-3 whitespace-nowrap font-medium text-slate-700">
                           <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 text-[11px] font-semibold">
                             {getRegionShort(hosp.region)}
                           </span>
                         </td>
 
-                        {/* 3. ประเภท รพ. */}
+                        {/* 4. ประเภท รพ. */}
                         <td className="py-3 px-3 whitespace-nowrap text-slate-600">
                           {hosp.hospitalType.includes('ศูนย์') ? (
                             <span className="text-indigo-800 font-semibold">รพ.ศูนย์</span>
@@ -716,7 +865,7 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
                           )}
                         </td>
 
-                        {/* 4. ประเภทสัญญา */}
+                        {/* 5. ประเภทสัญญา */}
                         <td className="py-3 px-3 whitespace-nowrap">
                           {isMonthly ? (
                             <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-blue-50 text-blue-800 border border-blue-200">
@@ -729,22 +878,22 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
                           )}
                         </td>
 
-                        {/* 5. เลขที่สัญญา */}
+                        {/* 6. เลขที่สัญญา */}
                         <td className="py-3 px-3 whitespace-nowrap font-mono text-slate-700 font-medium">
                           {hosp.contractNumber || '-'}
                         </td>
 
-                        {/* 6. เริ่มสัญญา */}
+                        {/* 7. เริ่มสัญญา */}
                         <td className="py-3 px-3 whitespace-nowrap font-mono text-slate-600">
                           {hosp.contractStartDate || '-'}
                         </td>
 
-                        {/* 7. สิ้นสุดสัญญา */}
+                        {/* 8. สิ้นสุดสัญญา */}
                         <td className="py-3 px-3 whitespace-nowrap font-mono font-medium text-slate-800">
                           {hosp.contractExpiryDate || '-'}
                         </td>
 
-                        {/* 8. วงเงิน */}
+                        {/* 9. วงเงิน */}
                         <td className="py-3 px-3.5 text-right whitespace-nowrap font-mono font-bold">
                           {isMonthly ? (
                             <span className="text-blue-700 text-xs font-semibold bg-blue-50 px-2 py-0.5 rounded">
@@ -757,32 +906,43 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
                           )}
                         </td>
 
-                        {/* 9. สถานะ */}
+                        {/* 10. สถานะ */}
                         <td className="py-3 px-3 text-center whitespace-nowrap">
                           {renderStatusBadge(hosp)}
                         </td>
 
-                        {/* 10. การจัดการ / ดูรายละเอียด */}
+                        {/* 11. การจัดการ / ดูรายละเอียด */}
                         <td className="py-3 px-3 text-right whitespace-nowrap">
                           <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
                             <button
                               type="button"
                               onClick={() => onSelectHospital(hosp)}
-                              className="px-2.5 py-1 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md transition-all shadow-2xs flex items-center gap-1"
+                              className="px-2.5 py-1 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md transition-all shadow-2xs flex items-center gap-1 whitespace-nowrap"
                             >
                               <span>ดูข้อมูล</span>
                               <ChevronRight className="w-3.5 h-3.5" />
                             </button>
 
-                            {(currentRole.isCentralAdmin || currentRole.allowedRegions.includes(hosp.region)) && (
-                              <button
-                                type="button"
-                                onClick={() => onEditHospital(hosp)}
-                                className="px-2 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded border border-slate-200"
-                                title="แก้ไขข้อมูล"
-                              >
-                                <Edit3 className="w-3 h-3" />
-                              </button>
+                            {canManage && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openQuickEditModal(hosp)}
+                                  className="px-2 py-1 text-xs font-medium text-teal-700 hover:text-teal-900 hover:bg-teal-50 rounded border border-teal-200 flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                                  title="เติม/แก้ไขที่อยู่ รพ., ผู้รับผิดชอบ และ Email"
+                                >
+                                  <MapPin className="w-3 h-3" />
+                                  <span className="hidden xl:inline">ที่อยู่/ผู้ดูแล</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onEditHospital(hosp)}
+                                  className="px-2 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded border border-slate-200 cursor-pointer"
+                                  title="แก้ไขข้อมูลสัญญาทั้งหมด"
+                                >
+                                  <Edit3 className="w-3 h-3" />
+                                </button>
+                              </>
                             )}
                           </div>
                         </td>
@@ -791,7 +951,7 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
                   })
                 ) : (
                   <tr>
-                    <td colSpan={10} className="py-12 text-center text-slate-400 text-xs">
+                    <td colSpan={11} className="py-12 text-center text-slate-400 text-xs">
                       ไม่พบข้อมูลโรงพยาบาลตามเงื่อนไขการค้นหา
                     </td>
                   </tr>
@@ -805,6 +965,10 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
           {paginatedHospitals.map((hosp) => {
             const isMonthly = hosp.contractBillingType === 'monthly_billing';
+            const canManage =
+              currentRole.isCentralAdmin || currentRole.allowedRegions.includes(hosp.region);
+            const hasFullAddr = hasCustomAddress(hosp);
+            const hasEmail = Boolean(hosp.amEmail && hosp.amEmail.trim() !== '-');
 
             return (
               <div
@@ -853,6 +1017,26 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
                       <span className="text-slate-500">วันสิ้นสุดสัญญา:</span>
                       <span className="font-mono text-slate-700">{hosp.contractExpiryDate}</span>
                     </div>
+                    <div className="pt-1 border-t border-slate-200/60 space-y-1">
+                      <div className="flex items-start gap-1.5 text-[11px] text-slate-600">
+                        <MapPin className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                        <span className="line-clamp-2">
+                          {hasFullAddr
+                            ? `${hosp.address.fullAddress}${hosp.address.postalCode && hosp.address.postalCode !== '-' ? ` ${hosp.address.postalCode}` : ''}`
+                            : 'ยังไม่ระบุที่อยู่ รพ.'}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[11px] text-slate-700">
+                        <User className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                        <span className="font-semibold truncate">{hosp.amName || '-'}</span>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[11px] text-slate-600">
+                        <Mail className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        <span className="font-mono truncate">
+                          {hasEmail ? hosp.amEmail : 'ยังไม่ระบุ Email ผู้รับผิดชอบ'}
+                        </span>
+                      </div>
+                    </div>
                     {hosp.hasBankGuarantee && (
                       <div className="flex justify-between pt-1 border-t border-slate-200/60 text-amber-900 font-medium">
                         <span className="flex items-center gap-1 text-[11px]">
@@ -867,14 +1051,29 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
                   </div>
                 </div>
 
-                <div className="pt-3 mt-3 border-t border-slate-100 flex items-center justify-between text-xs">
-                  <span className="text-[11px] text-slate-500">
-                    AM: <strong>{hosp.amName.split(' ')[0]}</strong>
-                  </span>
-                  <span className="font-semibold text-teal-700 flex items-center gap-1 group-hover:translate-x-0.5 transition-transform">
+                <div className="pt-3 mt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs" onClick={(e) => e.stopPropagation()}>
+                  {canManage ? (
+                    <button
+                      type="button"
+                      onClick={() => openQuickEditModal(hosp)}
+                      className="text-[11px] font-semibold text-teal-700 hover:text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 px-2.5 py-1 rounded-md flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <MapPin className="w-3 h-3" />
+                      <span>เติมที่อยู่ / ผู้รับผิดชอบ</span>
+                    </button>
+                  ) : (
+                    <span className="text-[11px] text-slate-500 truncate">
+                      ผู้ดูแล: <strong>{hosp.amName}</strong>
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onSelectHospital(hosp)}
+                    className="font-semibold text-teal-700 flex items-center gap-1 group-hover:translate-x-0.5 transition-transform whitespace-nowrap"
+                  >
                     <span>ดูรายละเอียด</span>
                     <ChevronRight className="w-3.5 h-3.5" />
-                  </span>
+                  </button>
                 </div>
               </div>
             );
@@ -966,6 +1165,176 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
           </span>
         </div>
       </div>
+
+      {/* Quick-Fill Modal: ที่อยู่ รพ., ผู้รับผิดชอบ และ Email */}
+      {quickEditTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+          onClick={() => setQuickEditTarget(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl max-w-xl w-full border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 sm:p-5 bg-white border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-teal-50 border border-teal-200 text-teal-700 flex items-center justify-center">
+                  <MapPin className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm sm:text-base text-slate-900">
+                    เติมที่อยู่ รพ. และข้อมูลผู้รับผิดชอบ
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {quickEditTarget.name} (H:{quickEditTarget.hcode} · {quickEditTarget.province})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuickEditTarget(null)}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-800 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleQuickEditSubmit} className="p-5 space-y-4 text-xs">
+              {qeError && (
+                <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{qeError}</span>
+                </div>
+              )}
+
+              {/* ที่อยู่ รพ. */}
+              <div className="space-y-2.5">
+                <h4 className="font-bold text-slate-900 text-xs flex items-center gap-1.5 border-b border-slate-100 pb-1.5">
+                  <MapPin className="w-3.5 h-3.5 text-rose-600" />
+                  <span>ที่อยู่โรงพยาบาล</span>
+                </h4>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    ที่อยู่ รพ. (เลขที่, หมู่, ถนน)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={qeFullAddress}
+                    onChange={(e) => setQeFullAddress(e.target.value)}
+                    placeholder="เช่น 84 หมู่ที่ 1 ถนนเทศบาล 4 ตำบลขลุง อำเภอขลุง จังหวัดจันทบุรี 22110"
+                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-lg focus:outline-teal-600 focus:bg-white"
+                  />
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">ตำบล/แขวง</label>
+                    <input
+                      type="text"
+                      value={qeSubdistrict}
+                      onChange={(e) => setQeSubdistrict(e.target.value)}
+                      placeholder="ตำบล/แขวง"
+                      className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md focus:outline-teal-600 focus:bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">อำเภอ/เขต</label>
+                    <input
+                      type="text"
+                      value={qeDistrict}
+                      onChange={(e) => setQeDistrict(e.target.value)}
+                      placeholder="อำเภอ/เขต"
+                      className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md focus:outline-teal-600 focus:bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">จังหวัด</label>
+                    <input
+                      type="text"
+                      value={qeProvince}
+                      onChange={(e) => setQeProvince(e.target.value)}
+                      placeholder="จังหวัด"
+                      className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md focus:outline-teal-600 focus:bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">รหัสไปรษณีย์</label>
+                    <input
+                      type="text"
+                      value={qePostalCode}
+                      onChange={(e) => setQePostalCode(e.target.value)}
+                      placeholder="เช่น 10100"
+                      className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md font-mono font-bold text-teal-800 focus:outline-teal-600 focus:bg-white"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* ผู้รับผิดชอบ & Email */}
+              <div className="space-y-2.5 p-3.5 bg-teal-50/40 rounded-xl border border-teal-200/80">
+                <h4 className="font-bold text-slate-900 text-xs flex items-center gap-1.5">
+                  <User className="w-3.5 h-3.5 text-teal-700" />
+                  <span>ผู้รับผิดชอบ &amp; Email</span>
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-800 mb-1">
+                      ผู้รับผิดชอบ (AM)
+                    </label>
+                    <input
+                      type="text"
+                      value={qeAmName}
+                      onChange={(e) => setQeAmName(e.target.value)}
+                      placeholder="เช่น คุณสมชาย ใจดี"
+                      className="w-full p-2 bg-white border border-slate-300 rounded-md focus:outline-teal-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-800 mb-1">
+                      Email ของผู้รับผิดชอบ
+                    </label>
+                    <input
+                      type="email"
+                      value={qeAmEmail}
+                      onChange={(e) => setQeAmEmail(e.target.value)}
+                      placeholder="เช่น name@company.com"
+                      className="w-full p-2 bg-white border border-slate-300 rounded-md font-mono focus:outline-teal-600"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    เบอร์โทรผู้รับผิดชอบ (ถ้ามี)
+                  </label>
+                  <input
+                    type="tel"
+                    value={qeAmPhone}
+                    onChange={(e) => setQeAmPhone(e.target.value)}
+                    placeholder="เช่น 081-234-5678"
+                    className="w-full p-2 bg-white border border-slate-300 rounded-md font-mono focus:outline-teal-600"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-200 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setQuickEditTarget(null)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 text-xs font-bold text-white bg-teal-700 hover:bg-teal-800 rounded-lg shadow-sm flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>{currentRole.isCentralAdmin ? 'บันทึกข้อมูล' : 'ส่งคำขอแก้ไข'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

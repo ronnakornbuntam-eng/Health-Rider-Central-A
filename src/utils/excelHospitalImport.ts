@@ -19,6 +19,10 @@ export const HOSPITAL_EXCEL_COLUMNS = [
   'วันเริ่มต้นสัญญา',
   'วันสิ้นสุดสัญญา',
   'วงเงินในใบสั่งจ้าง',
+  'ที่อยู่ รพ.',
+  'รหัสไปรษณีย์',
+  'Email ผู้รับผิดชอบ',
+  'เบอร์ผู้รับผิดชอบ',
 ] as const;
 
 export interface ParsedExcelHospitalRow {
@@ -31,6 +35,10 @@ export interface ParsedExcelHospitalRow {
   hospitalTypeRaw: string;
   healthDistrict: string;
   updateAm: string;
+  amPhone: string;
+  amEmail: string;
+  address: string;
+  postalCode: string;
   regionRaw: string;
   poNumber: string;
   startDateIso: string;
@@ -67,7 +75,49 @@ const HEADER_ALIASES: Record<string, string[]> = {
   cusId: ['cusid', 'cuscode', 'รหัสcus', 'รหัสลูกค้า'],
   hospitalType: ['ประเภทโรงพยาบาล', 'ประเภทสถานพยาบาล', 'hospitaltype', 'ระดับรพ'],
   healthDistrict: ['เขตโรงพยาบาล', 'เขตสุขภาพ', 'เขตบริการสุขภาพ', 'healthdistrict', 'zone'],
-  updateAm: ['updateam', 'am', 'amผู้รับผิดชอบ', 'ผู้รับผิดชอบ', 'accountmanager'],
+  updateAm: [
+    'updateam',
+    'am',
+    'amผู้รับผิดชอบ',
+    'ผู้รับผิดชอบam',
+    'ผู้รับผิดชอบ',
+    'ชื่อผู้รับผิดชอบ',
+    'ผู้ดูแล',
+    'ผู้ดูแลสัญญา',
+    'accountmanager',
+  ],
+  amPhone: [
+    'เบอร์ผู้รับผิดชอบ',
+    'เบอร์โทรผู้รับผิดชอบ',
+    'โทรผู้รับผิดชอบ',
+    'เบอร์am',
+    'amphone',
+    'phoneam',
+  ],
+  amEmail: [
+    'emailผู้รับผิดชอบ',
+    'อีเมลผู้รับผิดชอบ',
+    'emailของผู้รับผิดชอบ',
+    'อีเมลของผู้รับผิดชอบ',
+    'amemail',
+    'emailam',
+    'อีเมลam',
+    'email',
+    'อีเมล',
+    'mail',
+  ],
+  address: [
+    'ที่อยู่รพ',
+    'ที่อยู่โรงพยาบาล',
+    'ที่ตั้งรพ',
+    'ที่ตั้งโรงพยาบาล',
+    'ที่อยู่',
+    'address',
+    'fulladdress',
+  ],
+  subdistrict: ['ตำบล', 'แขวง', 'ตำบลแขวง', 'subdistrict'],
+  district: ['อำเภอ', 'อำเภอเขต', 'district'],
+  postalCode: ['รหัสไปรษณีย์', 'ไปรษณีย์', 'postalcode', 'zipcode', 'zip'],
   region: ['ภาค', 'ภูมิภาค', 'region'],
   poNumber: ['ใบสั่งจ้างเลขที่', 'เลขที่ใบสั่งจ้าง', 'po', 'ponumber', 'contractno', 'เลขที่สัญญา'],
   startDate: ['วันเริ่มต้นสัญญา', 'วันที่เริ่มสัญญา', 'วันเริ่มสัญญา', 'startdate', 'contractstartdate'],
@@ -301,6 +351,12 @@ export function readExcelWorkbook(
     const hospitalTypeRaw = getFieldValue(normalizedRow, 'hospitalType');
     const healthDistrict = getFieldValue(normalizedRow, 'healthDistrict');
     const updateAm = getFieldValue(normalizedRow, 'updateAm');
+    const amPhoneRaw = getFieldValue(normalizedRow, 'amPhone');
+    const amEmailRaw = getFieldValue(normalizedRow, 'amEmail');
+    const addressRaw = getFieldValue(normalizedRow, 'address');
+    const subdistrictRaw = getFieldValue(normalizedRow, 'subdistrict');
+    const districtRaw = getFieldValue(normalizedRow, 'district');
+    const postalCodeRaw = getFieldValue(normalizedRow, 'postalCode');
     const regionRaw = getFieldValue(normalizedRow, 'region');
     const poNumber = getFieldValue(normalizedRow, 'poNumber');
     const startDateRaw = getRawCellValue(normalizedRow, 'startDate');
@@ -326,6 +382,10 @@ export function readExcelWorkbook(
         hospitalTypeRaw,
         healthDistrict,
         updateAm,
+        amPhone: amPhoneRaw,
+        amEmail: amEmailRaw,
+        address: addressRaw,
+        postalCode: postalCodeRaw,
         regionRaw,
         poNumber,
         startDateIso,
@@ -419,6 +479,8 @@ export function readExcelWorkbook(
           hospitalType: resolvedType,
           healthDistrict: healthDistrict || matched.healthDistrict,
           amName: updateAm || matched.amName,
+          amPhone: amPhoneRaw || matched.amPhone,
+          amEmail: amEmailRaw || matched.amEmail,
           region: resolvedRegion,
           contractNumber:
             poNumber && (matched.contractNumber === '-' || !matched.contractNumber)
@@ -437,7 +499,11 @@ export function readExcelWorkbook(
           lastUpdated: nowThai,
           address: {
             ...matched.address,
+            fullAddress: addressRaw || matched.address.fullAddress,
+            subdistrict: subdistrictRaw || matched.address.subdistrict,
+            district: districtRaw || matched.address.district,
             province: resolvedProvince,
+            postalCode: postalCodeRaw || matched.address.postalCode,
           },
           documents: {
             ...matched.documents,
@@ -480,11 +546,11 @@ export function readExcelWorkbook(
           province: resolvedProvince,
           region: resolvedRegion,
           address: {
-            fullAddress: resolvedProvince !== '-' ? `จังหวัด${resolvedProvince}` : '-',
-            subdistrict: '-',
-            district: '-',
+            fullAddress: addressRaw || (resolvedProvince !== '-' ? `จังหวัด${resolvedProvince}` : '-'),
+            subdistrict: subdistrictRaw || '-',
+            district: districtRaw || '-',
             province: resolvedProvince,
-            postalCode: '-',
+            postalCode: postalCodeRaw || '-',
           },
           hospitalPhone: '-',
           hospitalDirector: `ผู้อำนวยการ ${resolvedName}`,
@@ -497,8 +563,8 @@ export function readExcelWorkbook(
           dailyBurnRate: 0,
           estimatedRunoutDays: Math.max(0, daysLeft),
           amName: updateAm || 'ส่วนกลาง',
-          amPhone: '-',
-          amEmail: '-',
+          amPhone: amPhoneRaw || '-',
+          amEmail: amEmailRaw || '-',
           statusRisk:
             resolvedBillingType !== 'monthly_billing' && resolvedRemaining < 0
               ? 'over_budget'
@@ -570,6 +636,10 @@ export function readExcelWorkbook(
       hospitalTypeRaw: resolvedType,
       healthDistrict: baseHospital.healthDistrict || '-',
       updateAm: baseHospital.amName,
+      amPhone: baseHospital.amPhone || '-',
+      amEmail: baseHospital.amEmail || '-',
+      address: baseHospital.address?.fullAddress || '-',
+      postalCode: baseHospital.address?.postalCode || '-',
       regionRaw: resolvedRegion,
       poNumber: resolvedPoNumber,
       startDateIso: resolvedStart,
@@ -603,12 +673,16 @@ export function downloadHospitalExcelTemplate(): void {
       'CUS-ID': 'CUS-11079',
       'ประเภทโรงพยาบาล': 'รพ.ชุมชน (M2/F)',
       'เขตโรงพยาบาล': 'เขต 7',
-      'Update AM': 'ทีมอีสาน',
+      'Update AM': 'คุณสมชาย ใจดี (ทีมอีสาน)',
       'ภาค': 'ภาคตะวันออกเฉียงเหนือ',
       'ใบสั่งจ้างเลขที่': 'PO-2570-0118',
       'วันเริ่มต้นสัญญา': '2026-10-01',
       'วันสิ้นสุดสัญญา': '2027-09-30',
       'วงเงินในใบสั่งจ้าง': 500000,
+      'ที่อยู่ รพ.': '165 หมู่ 5 ตำบลคุ้มเก่า อำเภอเขาวง จังหวัดกาฬสินธุ์',
+      'รหัสไปรษณีย์': '46160',
+      'Email ผู้รับผิดชอบ': 'somchai.am@company.com',
+      'เบอร์ผู้รับผิดชอบ': '081-234-5678',
     },
     {
       HCODE: '10670',
@@ -618,12 +692,16 @@ export function downloadHospitalExcelTemplate(): void {
       'CUS-ID': 'CUS-10670',
       'ประเภทโรงพยาบาล': 'รพ.ศูนย์ (A)',
       'เขตโรงพยาบาล': 'เขต 1',
-      'Update AM': 'ทีมเหนือ',
+      'Update AM': 'คุณวิภา รักบริการ (ทีมเหนือ)',
       'ภาค': 'ภาคเหนือ',
       'ใบสั่งจ้างเลขที่': 'PO-2570-0245',
       'วันเริ่มต้นสัญญา': '2026-11-01',
       'วันสิ้นสุดสัญญา': '2027-10-31',
       'วงเงินในใบสั่งจ้าง': 1200000,
+      'ที่อยู่ รพ.': '159 หมู่ 10 ตำบลดอนแก้ว อำเภอแม่ริม จังหวัดเชียงใหม่',
+      'รหัสไปรษณีย์': '50180',
+      'Email ผู้รับผิดชอบ': 'wipa.am@company.com',
+      'เบอร์ผู้รับผิดชอบ': '089-876-5432',
     },
   ];
 
@@ -638,12 +716,16 @@ export function downloadHospitalExcelTemplate(): void {
     { wch: 14 },
     { wch: 20 },
     { wch: 14 },
-    { wch: 18 },
+    { wch: 24 },
     { wch: 24 },
     { wch: 18 },
     { wch: 16 },
     { wch: 16 },
     { wch: 18 },
+    { wch: 42 },
+    { wch: 14 },
+    { wch: 26 },
+    { wch: 16 },
   ];
 
   const workbook = XLSX.utils.book_new();
@@ -666,6 +748,10 @@ export function exportHospitalsToXlsx(hospitals: HospitalContract[], filePrefix:
     'วันเริ่มต้นสัญญา': h.contractStartDate,
     'วันสิ้นสุดสัญญา': h.contractExpiryDate,
     'วงเงินในใบสั่งจ้าง': h.poAmount || h.totalBudget,
+    'ที่อยู่ รพ.': h.address?.fullAddress || '-',
+    'รหัสไปรษณีย์': h.address?.postalCode || '-',
+    'Email ผู้รับผิดชอบ': h.amEmail || '-',
+    'เบอร์ผู้รับผิดชอบ': h.amPhone || '-',
   }));
 
   const worksheet = XLSX.utils.json_to_sheet(rows, {

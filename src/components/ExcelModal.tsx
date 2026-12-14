@@ -151,14 +151,14 @@ export const ExcelModal: React.FC<ExcelModalProps> = ({
       });
     } else {
       csvContent +=
-        'HCODE,ชื่อโรงพยาบาล,Model,จังหวัด,CUS-ID,ประเภทโรงพยาบาล,เขตโรงพยาบาล,Update AM,ภาค,ใบสั่งจ้างเลขที่,วันเริ่มต้นสัญญา,วันสิ้นสุดสัญญา,วงเงินในใบสั่งจ้าง\n';
+        'HCODE,ชื่อโรงพยาบาล,Model,จังหวัด,CUS-ID,ประเภทโรงพยาบาล,เขตโรงพยาบาล,Update AM,ภาค,ใบสั่งจ้างเลขที่,วันเริ่มต้นสัญญา,วันสิ้นสุดสัญญา,วงเงินในใบสั่งจ้าง,ที่อยู่ รพ.,รหัสไปรษณีย์,Email ผู้รับผิดชอบ,เบอร์ผู้รับผิดชอบ\n';
       const list =
         dataType === 'watchlist'
           ? hospitals.filter((h) => h.spentPercent >= 80 || h.daysUntilExpiry <= 60)
           : hospitals;
 
       list.forEach((h) => {
-        csvContent += `"${h.hcode}","${h.name}","${h.contractCategory}","${h.province}","${h.cusCode}","${h.hospitalType}","${h.healthDistrict || '-'}","${h.amName}","${h.region}","${h.documents?.po?.docNumber || h.contractNumber}","${h.contractStartDate}","${h.contractExpiryDate}",${h.poAmount || h.totalBudget}\n`;
+        csvContent += `"${h.hcode}","${h.name}","${h.contractCategory}","${h.province}","${h.cusCode}","${h.hospitalType}","${h.healthDistrict || '-'}","${h.amName}","${h.region}","${h.documents?.po?.docNumber || h.contractNumber}","${h.contractStartDate}","${h.contractExpiryDate}",${h.poAmount || h.totalBudget},"${h.address?.fullAddress || '-'}","${h.address?.postalCode || '-'}","${h.amEmail || '-'}","${h.amPhone || '-'}"\n`;
       });
     }
 
@@ -319,12 +319,12 @@ export const ExcelModal: React.FC<ExcelModalProps> = ({
                         </div>
                       </div>
 
-                      {/* Supported 13-Column Spec + Download Template */}
+                      {/* Supported 17-Column Spec + Download Template */}
                       <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-2.5">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <div className="font-bold text-slate-800 flex items-center gap-1.5">
                             <FileCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                            <span>โครงสร้าง 13 คอลัมน์มาตรฐาน (ทะเบียนโรงพยาบาลและสัญญา)</span>
+                            <span>โครงสร้าง {HOSPITAL_EXCEL_COLUMNS.length} คอลัมน์มาตรฐาน (รวมที่อยู่ รพ., ผู้รับผิดชอบ และ Email)</span>
                           </div>
                           <button
                             type="button"
@@ -339,7 +339,11 @@ export const ExcelModal: React.FC<ExcelModalProps> = ({
                           {HOSPITAL_EXCEL_COLUMNS.map((col, i) => (
                             <span
                               key={col}
-                              className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[11px] font-medium text-slate-700"
+                              className={`px-2 py-0.5 rounded border text-[11px] font-medium ${
+                                i >= 13
+                                  ? 'bg-teal-50 border-teal-200 text-teal-900 font-semibold'
+                                  : 'bg-white border-slate-200 text-slate-700'
+                              }`}
                             >
                               {i + 1}. {col}
                             </span>
@@ -417,9 +421,10 @@ export const ExcelModal: React.FC<ExcelModalProps> = ({
                                 <th className="py-2 px-2.5 font-semibold whitespace-nowrap">สถานะ</th>
                                 <th className="py-2 px-2.5 font-semibold whitespace-nowrap">HCODE</th>
                                 <th className="py-2 px-2.5 font-semibold whitespace-nowrap">ชื่อโรงพยาบาล</th>
+                                <th className="py-2 px-2.5 font-semibold whitespace-nowrap">ที่อยู่ รพ.</th>
+                                <th className="py-2 px-2.5 font-semibold whitespace-nowrap">ผู้รับผิดชอบ / Email</th>
                                 <th className="py-2 px-2.5 font-semibold whitespace-nowrap">Model</th>
                                 <th className="py-2 px-2.5 font-semibold whitespace-nowrap">จังหวัด / ภาค</th>
-                                <th className="py-2 px-2.5 font-semibold whitespace-nowrap">AM</th>
                                 <th className="py-2 px-2.5 font-semibold whitespace-nowrap">ใบสั่งจ้างเลขที่</th>
                                 <th className="py-2 px-2.5 font-semibold whitespace-nowrap">เริ่ม - สิ้นสุด</th>
                                 <th className="py-2 px-2.5 font-semibold text-right whitespace-nowrap">วงเงิน</th>
@@ -446,7 +451,7 @@ export const ExcelModal: React.FC<ExcelModalProps> = ({
                                   <td className="py-2 px-2.5 font-mono text-slate-700 whitespace-nowrap">
                                     {row.hcode || '-'}
                                   </td>
-                                  <td className="py-2 px-2.5 font-semibold text-slate-900 max-w-[180px] truncate">
+                                  <td className="py-2 px-2.5 font-semibold text-slate-900 max-w-[170px] truncate">
                                     {row.hospitalName || '-'}
                                     {row.warnings.length > 0 && (
                                       <span className="block text-[10px] font-normal text-amber-700">
@@ -454,14 +459,23 @@ export const ExcelModal: React.FC<ExcelModalProps> = ({
                                       </span>
                                     )}
                                   </td>
+                                  <td className="py-2 px-2.5 text-slate-600 max-w-[180px] truncate" title={row.address}>
+                                    <span>{row.address || '-'}</span>
+                                    {row.postalCode && row.postalCode !== '-' && (
+                                      <span className="ml-1 font-mono text-teal-700">{row.postalCode}</span>
+                                    )}
+                                  </td>
+                                  <td className="py-2 px-2.5 text-slate-700 max-w-[170px]">
+                                    <div className="font-medium text-slate-900 truncate">{row.updateAm || '-'}</div>
+                                    <div className="text-[10px] font-mono text-slate-500 truncate">
+                                      {row.amEmail && row.amEmail !== '-' ? row.amEmail : '-'}
+                                    </div>
+                                  </td>
                                   <td className="py-2 px-2.5 text-slate-700 whitespace-nowrap">
                                     {row.model || '-'}
                                   </td>
                                   <td className="py-2 px-2.5 text-slate-600 whitespace-nowrap">
                                     {row.province} · {row.regionRaw}
-                                  </td>
-                                  <td className="py-2 px-2.5 text-slate-700 whitespace-nowrap">
-                                    {row.updateAm || '-'}
                                   </td>
                                   <td className="py-2 px-2.5 font-mono text-slate-700 whitespace-nowrap">
                                     {row.poNumber || '-'}
@@ -533,7 +547,7 @@ export const ExcelModal: React.FC<ExcelModalProps> = ({
                       1. ทะเบียนโรงพยาบาลและสัญญาทั้งหมด ({hospitals.length.toLocaleString()} แห่ง)
                     </span>
                     <span className="text-[11px] text-slate-500">
-                      ครบ 13 คอลัมน์มาตรฐาน (HCODE, ชื่อโรงพยาบาล, Model, จังหวัด, CUS-ID, ประเภท, เขต, AM, ภาค, เลขที่ใบสั่งจ้าง, วันเริ่ม-สิ้นสุด, วงเงิน)
+                      ครบ {HOSPITAL_EXCEL_COLUMNS.length} คอลัมน์มาตรฐาน (รวมข้อมูลสัญญา, ที่อยู่ รพ., รหัสไปรษณีย์, ผู้รับผิดชอบ, Email และเบอร์โทร)
                     </span>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">

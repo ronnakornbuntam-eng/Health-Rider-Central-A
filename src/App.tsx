@@ -7,7 +7,10 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Sidebar, ViewType } from './components/Sidebar';
 import { Header } from './components/Header';
 import { ExecutiveDashboard } from './components/ExecutiveDashboard';
-import { HospitalDirectorySearch } from './components/HospitalDirectorySearch';
+import {
+  HospitalDirectorySearch,
+  QuickContactUpdatePayload,
+} from './components/HospitalDirectorySearch';
 import { EnterpriseGateway } from './components/EnterpriseGateway';
 import { AmTaskPipeline } from './components/AmTaskPipeline';
 import { LegalStampDashboard } from './components/LegalStampDashboard';
@@ -629,6 +632,65 @@ export default function App() {
     triggerToast(`ส่งคำขอ ${changeRequest.hospitalName} ให้ส่วนกลางตรวจสอบแล้ว`);
   };
 
+  // Quick update Address, Responsible Person & Email from Hospital Directory
+  const handleQuickUpdateHospitalInfo = (
+    hospital: HospitalContract,
+    updates: QuickContactUpdatePayload
+  ) => {
+    const timestampStr = formatCurrentThaiTime();
+    const updatedHospital: HospitalContract = {
+      ...hospital,
+      province: updates.address.province || hospital.province,
+      address: updates.address,
+      amName: updates.amName,
+      amPhone: updates.amPhone,
+      amEmail: updates.amEmail,
+      lastUpdated: currentRole.isCentralAdmin ? timestampStr : 'รอตรวจสอบจากส่วนกลาง',
+    };
+
+    const auditEntry: AuditLogEntry = {
+      id: `audit-${Date.now()}`,
+      timestamp: timestampStr,
+      editorName: currentRole.name,
+      editorRole: currentRole.name,
+      action: 'ปรับปรุงที่อยู่',
+      changesSummary: `อัปเดตที่อยู่ รพ. / ผู้รับผิดชอบ (${updates.amName}) / Email (${updates.amEmail})`,
+    };
+
+    if (currentRole.isCentralAdmin) {
+      updatedHospital.auditLogs = [auditEntry, ...(hospital.auditLogs || [])];
+      handleDirectSave(updatedHospital, auditEntry);
+    } else {
+      const changeRequest: PendingChangeRequest = {
+        id: `req-${Date.now()}`,
+        hospitalId: hospital.id,
+        hospitalName: hospital.name,
+        hcode: hospital.hcode,
+        region: hospital.region,
+        proposerName: currentRole.amName || currentRole.name,
+        proposerRole: currentRole.id,
+        proposerEmail: loggedInEmail || `${currentRole.id}@gmail.com`,
+        submittedAt: timestampStr,
+        requestType: 'update_contract',
+        status: 'pending',
+        reviewNotes: `AM ขอปรับปรุงที่อยู่ รพ. และข้อมูลผู้รับผิดชอบ (${updates.amName} / ${updates.amEmail})`,
+        originalData: {
+          contractNumber: hospital.contractNumber,
+          contractStartDate: hospital.contractStartDate,
+          contractExpiryDate: hospital.contractExpiryDate,
+          contractDuration: hospital.contractDuration,
+          contractCategory: hospital.contractCategory,
+          contractBillingType: hospital.contractBillingType,
+          totalBudget: hospital.totalBudget,
+          poAmount: hospital.poAmount,
+          contractStatus: hospital.contractStatus,
+        },
+        proposedData: updatedHospital,
+      };
+      handleSubmitPendingReview(changeRequest);
+    }
+  };
+
   // 3. Central Admin Decision Actions:
   // - อนุมัติ → นำข้อมูลที่ AM เสนอมาอัปเดตใน Database หลัก
   const handleApproveRequest = (requestId: string, notes?: string) => {
@@ -1084,6 +1146,7 @@ export default function App() {
                 onSelectHospital={setSelectedHospital}
                 onAddNewHospital={handleOpenAddHospital}
                 onEditHospital={handleOpenEditHospital}
+                onQuickUpdateHospitalInfo={handleQuickUpdateHospitalInfo}
                 onNavigateToFinance={() => setCurrentView('finance')}
                 onOpenImportModal={handleOpenImportModal}
                 onOpenExportModal={handleOpenExportModal}
