@@ -192,12 +192,21 @@ export default function App() {
     hospitalsRef.current = hospitals;
   }, [hospitals]);
 
-  // Sync hospitals to localStorage
+  // Sync hospitals to localStorage only when compact enough to fit comfortably within browser quota
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(hospitals));
-    } catch (e) {
-      console.warn('Could not save hospitals to localStorage', e);
+      const serialized = JSON.stringify(hospitals);
+      if (serialized.length > 1_500_000) {
+        localStorage.removeItem(STORAGE_KEY);
+        return;
+      }
+      localStorage.setItem(STORAGE_KEY, serialized);
+    } catch {
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+      } catch {
+        // Ignore storage cleanup errors when quota is full
+      }
     }
   }, [hospitals]);
 
@@ -514,7 +523,11 @@ export default function App() {
     setHospitalsSaving(true);
     try {
       await deleteAllHospitalsFromFirestore(idsToDelete);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify([]));
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
       setHasUnsavedHospitalChanges(false);
       setHospitalsSavedAtLabel(formatCurrentThaiTime());
       triggerToast('ลบข้อมูลโรงพยาบาลทั้งหมดออกจากฐานข้อมูลเหลือ 0 แห่งแล้ว');

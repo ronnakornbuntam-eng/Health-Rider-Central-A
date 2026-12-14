@@ -442,8 +442,6 @@
         "monthlyTransactions",
         "lastUpdated",
         "documents",
-        "attachedFiles",
-        "auditLogs",
         "createdAt",
         "updatedAt"
       ]

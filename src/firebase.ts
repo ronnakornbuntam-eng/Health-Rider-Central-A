@@ -21,6 +21,7 @@ import {
   writeBatch,
   getDocs,
   deleteDoc,
+  deleteField,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import type {
@@ -685,11 +686,16 @@ function buildHospitalFirestorePayload(
     monthlyTransactions: safeNum(hospital.monthlyTransactions),
     lastUpdated: safeStr(hospital.lastUpdated, 80, 'อัปเดตล่าสุด'),
     documents: cleanDocuments,
-    attachedFiles: cleanAttachedFiles,
-    auditLogs: cleanAuditLogs,
     createdAt: createdAtValue,
     updatedAt: serverTimestamp(),
   };
+
+  if (cleanAttachedFiles.length > 0) {
+    payload.attachedFiles = cleanAttachedFiles;
+  }
+  if (cleanAuditLogs.length > 0) {
+    payload.auditLogs = cleanAuditLogs;
+  }
 
   if (hospital.healthDistrict !== undefined) {
     payload.healthDistrict = safeStr(hospital.healthDistrict, 60);
@@ -801,7 +807,9 @@ function buildHospitalFirestorePayload(
           ...(b?.notes !== undefined ? { notes: safeStr(b.notes, 300) } : {}),
         })
       );
-    payload.monthlyBillings = cleanBillings;
+    if (cleanBillings.length > 0) {
+      payload.monthlyBillings = cleanBillings;
+    }
   }
 
   return { docId, payload };
@@ -817,6 +825,13 @@ function docDataToHospitalContract(docId: string, d: Record<string, unknown>): H
   } = d;
   return {
     ...(rest as unknown as HospitalContract),
+    attachedFiles: Array.isArray(rest.attachedFiles)
+      ? (rest.attachedFiles as AttachedFileItem[])
+      : [],
+    monthlyBillings: Array.isArray(rest.monthlyBillings)
+      ? (rest.monthlyBillings as MonthlyBillingRecord[])
+      : [],
+    auditLogs: Array.isArray(rest.auditLogs) ? (rest.auditLogs as AuditLogEntry[]) : [],
     id: String(rest.id || docId),
   };
 }
@@ -888,6 +903,16 @@ export function subscribeHospitals(
   };
 }
 
+const CENTRAL_ADMIN_EMAILS = new Set([
+  'ronnakorn2558@gmail.com',
+  'ronnakornbuntam@gmail.com',
+]);
+
+export function isCentralAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return CENTRAL_ADMIN_EMAILS.has(email.trim().toLowerCase());
+}
+
 async function fetchExistingHospitalMetaMap(
   uid: string
 ): Promise<Map<string, { ownerUid: string; ownerEmail: string; createdAt: unknown }>> {
@@ -896,7 +921,11 @@ async function fetchExistingHospitalMetaMap(
   let snap;
   try {
     snap = await getDocs(query(colRef));
-  } catch {
+  } catch (listErr) {
+    console.warn('Admin list query failed, falling back to ownerUid filter:', listErr);
+    if (isCentralAdminEmail(auth.currentUser?.email)) {
+      handleFirestoreError(listErr, OperationType.LIST, 'hospitals');
+    }
     snap = await getDocs(query(colRef, where('ownerUid', '==', uid)));
   }
   snap.docs.forEach((docSnap) => {
@@ -908,6 +937,21 @@ async function fetchExistingHospitalMetaMap(
     });
   });
   return metaMap;
+}
+
+function toHospitalUpdatePayload(payload: Record<string, unknown>): Record<string, unknown> {
+  const { id: _id, ownerUid: _ownerUid, ownerEmail: _ownerEmail, createdAt: _createdAt, ...updatable } =
+    payload;
+  if (!('attachedFiles' in updatable)) {
+    updatable.attachedFiles = deleteField();
+  }
+  if (!('monthlyBillings' in updatable)) {
+    updatable.monthlyBillings = deleteField();
+  }
+  if (!('auditLogs' in updatable)) {
+    updatable.auditLogs = deleteField();
+  }
+  return updatable;
 }
 
 export async function saveSingleHospitalToFirestore(
@@ -938,7 +982,11 @@ export async function saveSingleHospitalToFirestore(
       createdAtValue
     );
 
-    await setDoc(docRef, payload);
+    if (existingSnap.exists()) {
+      await updateDoc(docRef, toHospitalUpdatePayload(payload));
+    } else {
+      await setDoc(docRef, payload);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -946,11 +994,30 @@ export async function saveSingleHospitalToFirestore(
 
 export function formatFirestoreErrorThai(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error || '');
+  if (raw.startsWith('ไม่มีสิทธิ์บันทึกข้อมูลลงฐานข้อมูล') || raw.startsWith('ยังไม่ได้ยืนยันตัวตน Firebase Auth')) {
+    return raw;
+  }
   let innerMsg = raw;
+  let opInfo = '';
   try {
-    const parsed = JSON.parse(raw) as { error?: string; operationType?: string; path?: string };
+    const parsed = JSON.parse(raw) as {
+      error?: string;
+      operationType?: string;
+      path?: string;
+      authInfo?: { emailVerified?: boolean | null };
+    };
     if (parsed && typeof parsed.error === 'string') {
       innerMsg = parsed.error;
+      const parts = [
+        parsed.operationType ? `op=${parsed.operationType}` : '',
+        parsed.path ? `path=${parsed.path}` : '',
+        parsed.authInfo?.emailVerified !== undefined
+          ? `verified=${String(parsed.authInfo.emailVerified)}`
+          : '',
+      ].filter(Boolean);
+      if (parts.length > 0) {
+        opInfo = ` [${parts.join(', ')}]`;
+      }
     }
   } catch {
     // raw is already plain text
@@ -958,7 +1025,7 @@ export function formatFirestoreErrorThai(error: unknown): string {
 
   const lower = innerMsg.toLowerCase();
   if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
-    return `ไม่มีสิทธิ์บันทึกข้อมูลลงฐานข้อมูล (permission-denied) — กรุณาตรวจสอบว่าเข้าสู่ระบบด้วยบัญชี Gmail ส่วนกลางที่ยืนยันอีเมลแล้ว (${auth.currentUser?.email || 'ยังไม่เข้าสู่ระบบ'})`;
+    return `ไม่มีสิทธิ์บันทึกข้อมูลลงฐานข้อมูล (permission-denied) — กรุณาตรวจสอบว่าเข้าสู่ระบบด้วยบัญชี Gmail ส่วนกลางที่ยืนยันอีเมลแล้ว (${auth.currentUser?.email || 'ยังไม่เข้าสู่ระบบ'})${opInfo}`;
   }
   if (lower.includes('unauthenticated') || lower.includes('เข้าสู่ระบบด้วยบัญชี gmail')) {
     return 'ยังไม่ได้ยืนยันตัวตน Firebase Auth กรุณาออกจากระบบแล้วเข้าสู่ระบบด้วย Gmail ใหม่อีกครั้ง (unauthenticated)';
@@ -975,6 +1042,135 @@ export function formatFirestoreErrorThai(error: unknown): string {
   return `บันทึกข้อมูลเข้าสู่ฐานข้อมูลไม่สำเร็จ (${innerMsg || 'unknown error'})`;
 }
 
+function diagnoseHospitalCreateChecks(
+  payload: Record<string, unknown>,
+  hospitalId: string,
+  authUid: string,
+  authEmail: string
+): string[] {
+  const failures: string[] = [];
+  const checkStr = (key: string, max: number, min = 0) => {
+    const v = payload[key];
+    if (typeof v !== 'string') failures.push(`${key}:not-string(${typeof v})`);
+    else if (v.length < min || v.length > max) failures.push(`${key}:len=${v.length}(expected ${min}..${max})`);
+  };
+  const checkOptStr = (key: string, max: number) => {
+    if (!(key in payload)) return;
+    const v = payload[key];
+    if (typeof v !== 'string') failures.push(`${key}:not-string(${typeof v})`);
+    else if (v.length > max) failures.push(`${key}:len=${v.length}(expected <=${max})`);
+  };
+  const checkNum = (key: string) => {
+    const v = payload[key];
+    if (typeof v !== 'number' || !Number.isFinite(v)) failures.push(`${key}:not-num(${String(v)})`);
+  };
+
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(hospitalId)) failures.push(`hospitalId:invalid(${hospitalId})`);
+  if (payload.id !== hospitalId) failures.push(`id!=hospitalId(${String(payload.id)})`);
+  if (payload.ownerUid !== authUid) failures.push(`ownerUid!=authUid(${String(payload.ownerUid)} vs ${authUid})`);
+  if (String(payload.ownerEmail || '').toLowerCase() !== authEmail.toLowerCase()) {
+    failures.push(`ownerEmail!=authEmail(${String(payload.ownerEmail)} vs ${authEmail})`);
+  }
+  checkStr('ownerEmail', 160, 11);
+  checkStr('hcode', 40);
+  checkStr('cusCode', 60);
+  checkStr('contractNumber', 80);
+  checkStr('name', 200, 1);
+  checkStr('hospitalType', 60);
+  checkOptStr('healthDistrict', 60);
+  checkStr('contractCategory', 120);
+  checkStr('contractStartDate', 40);
+  checkStr('contractExpiryDate', 40);
+  checkStr('contractDuration', 60);
+  checkNum('daysUntilExpiry');
+  checkStr('contractStatus', 60);
+  checkStr('province', 80);
+  if (!VALID_THAI_REGIONS.includes(payload.region as ThaiRegionName)) {
+    failures.push(`region:invalid(${String(payload.region)})`);
+  }
+  const addr = payload.address as Record<string, unknown> | undefined;
+  if (!addr || typeof addr !== 'object') {
+    failures.push('address:not-map');
+  } else {
+    if (typeof addr.fullAddress !== 'string' || addr.fullAddress.length > 400) failures.push(`address.fullAddress:len=${String(addr.fullAddress).length}`);
+    if (typeof addr.subdistrict !== 'string' || addr.subdistrict.length > 100) failures.push(`address.subdistrict:len=${String(addr.subdistrict).length}`);
+    if (typeof addr.district !== 'string' || addr.district.length > 100) failures.push(`address.district:len=${String(addr.district).length}`);
+    if (typeof addr.province !== 'string' || addr.province.length > 80) failures.push(`address.province:len=${String(addr.province).length}`);
+    if (typeof addr.postalCode !== 'string' || addr.postalCode.length > 20) failures.push(`address.postalCode:len=${String(addr.postalCode).length}`);
+  }
+  checkStr('hospitalPhone', 60);
+  checkStr('hospitalDirector', 120);
+  checkStr('hospitalCoordinator', 120);
+  checkNum('totalBudget');
+  checkNum('spentBudget');
+  checkNum('remainingBudget');
+  checkNum('spentPercent');
+  checkNum('poAmount');
+  checkNum('dailyBurnRate');
+  checkNum('estimatedRunoutDays');
+  checkStr('amName', 120);
+  checkStr('amPhone', 60);
+  checkStr('amEmail', 160);
+  if (!VALID_STATUS_RISKS.includes(payload.statusRisk as HospitalContract['statusRisk'])) {
+    failures.push(`statusRisk:invalid(${String(payload.statusRisk)})`);
+  }
+  checkStr('legalStatus', 80);
+  checkStr('stampDutyStatus', 80);
+  checkNum('monthlyTransactions');
+  checkStr('lastUpdated', 80);
+  if ('contractBillingType' in payload && payload.contractBillingType !== 'annual_budget' && payload.contractBillingType !== 'monthly_billing') {
+    failures.push(`contractBillingType:invalid(${String(payload.contractBillingType)})`);
+  }
+  if ('fiscalYear' in payload && payload.fiscalYear !== '2570') {
+    failures.push(`fiscalYear:invalid(${String(payload.fiscalYear)})`);
+  }
+  if ('procurementDocKind' in payload && !['contract', 'po', 'memo'].includes(String(payload.procurementDocKind))) {
+    failures.push(`procurementDocKind:invalid(${String(payload.procurementDocKind)})`);
+  }
+  if ('serviceUsageStatus' in payload && payload.serviceUsageStatus !== 'active' && payload.serviceUsageStatus !== 'cancelled') {
+    failures.push(`serviceUsageStatus:invalid(${String(payload.serviceUsageStatus)})`);
+  }
+  if (!/^[^@]+@gmail\.com$/i.test(String(payload.ownerEmail || ''))) {
+    failures.push(`ownerEmail:regex-mismatch(${String(payload.ownerEmail)})`);
+  }
+  const docs = payload.documents as Record<string, unknown> | undefined;
+  if (!docs || typeof docs !== 'object') {
+    failures.push('documents:not-map');
+  } else {
+    const docExpected: Record<string, string[]> = {
+      qt: ['docNumber', 'date', 'amount', 'title', 'status', 'approvedBy', 'itemsCount', 'unitPricePerTrip'],
+      po: ['docNumber', 'date', 'amount', 'title', 'status', 'disbursementPeriod', 'paymentTerms'],
+      tor: ['docNumber', 'version', 'effectiveDate', 'scopeSummary', 'serviceRadiusKm', 'slaHours', 'penaltyPerLateHour'],
+      contractAgreement: ['contractNumber', 'signedDate', 'effectiveStartDate', 'effectiveEndDate', 'stampDutyNumber'],
+    };
+    Object.entries(docExpected).forEach(([k, allowed]) => {
+      const sub = docs[k] as Record<string, unknown> | undefined;
+      if (!sub || typeof sub !== 'object') {
+        failures.push(`documents.${k}:missing`);
+      } else {
+        const extra = Object.keys(sub).filter((sk) => !allowed.includes(sk));
+        if (extra.length > 0) failures.push(`documents.${k}:extra(${extra.join(',')})`);
+      }
+    });
+  }
+  if ('attachedFiles' in payload) {
+    if (!Array.isArray(payload.attachedFiles) || payload.attachedFiles.length < 1 || payload.attachedFiles.length > 50 || typeof payload.attachedFiles[0] !== 'object') {
+      failures.push(`attachedFiles:invalid(len=${Array.isArray(payload.attachedFiles) ? payload.attachedFiles.length : 'not-array'})`);
+    }
+  }
+  if ('monthlyBillings' in payload) {
+    if (!Array.isArray(payload.monthlyBillings) || payload.monthlyBillings.length < 1 || payload.monthlyBillings.length > 200 || typeof payload.monthlyBillings[0] !== 'object') {
+      failures.push(`monthlyBillings:invalid(len=${Array.isArray(payload.monthlyBillings) ? payload.monthlyBillings.length : 'not-array'})`);
+    }
+  }
+  if ('auditLogs' in payload) {
+    if (!Array.isArray(payload.auditLogs) || payload.auditLogs.length < 1 || payload.auditLogs.length > 100 || typeof payload.auditLogs[0] !== 'object') {
+      failures.push(`auditLogs:invalid(len=${Array.isArray(payload.auditLogs) ? payload.auditLogs.length : 'not-array'})`);
+    }
+  }
+  return failures;
+}
+
 export async function saveHospitalsBatchToFirestore(
   hospitalsList: HospitalContract[]
 ): Promise<number> {
@@ -986,6 +1182,9 @@ export async function saveHospitalsBatchToFirestore(
 
   const path = 'hospitals';
   try {
+    // Refresh ID token so latest auth claims/email_verified state are sent cleanly
+    await user.getIdToken();
+
     // Deduplicate by sanitized docId (last write wins) to prevent duplicate writes in the same batch
     const dedupedMap = new Map<string, { hospital: HospitalContract; idx: number }>();
     hospitalsList.forEach((hosp, idx) => {
@@ -1004,12 +1203,11 @@ export async function saveHospitalsBatchToFirestore(
 
       chunk.forEach(([docId, entry]) => {
         const existingMeta = existingMetaMap.get(docId);
-        const hasValidExisting = Boolean(existingMeta && existingMeta.createdAt);
-        const ownerUid = hasValidExisting ? existingMeta!.ownerUid : user.uid;
-        const ownerEmail = hasValidExisting
-          ? existingMeta!.ownerEmail
+        const ownerUid = existingMeta ? existingMeta.ownerUid : user.uid;
+        const ownerEmail = existingMeta
+          ? existingMeta.ownerEmail
           : user.email!.slice(0, 160);
-        const createdAtValue = hasValidExisting ? existingMeta!.createdAt : serverTimestamp();
+        const createdAtValue = existingMeta?.createdAt ?? serverTimestamp();
 
         const { payload } = buildHospitalFirestorePayload(
           entry.hospital,
@@ -1019,15 +1217,109 @@ export async function saveHospitalsBatchToFirestore(
           entry.idx
         );
 
-        batch.set(doc(db, 'hospitals', docId), payload);
+        const docRef = doc(db, 'hospitals', docId);
+        if (existingMeta) {
+          batch.update(docRef, toHospitalUpdatePayload(payload));
+        } else {
+          batch.set(docRef, payload);
+        }
         savedCount++;
       });
 
-      await batch.commit();
+      try {
+        await batch.commit();
+      } catch (batchErr) {
+        const code = (batchErr as { code?: string })?.code || '';
+        const msg = batchErr instanceof Error ? batchErr.message.toLowerCase() : '';
+        if (code !== 'permission-denied' && !msg.includes('permission') && !msg.includes('insufficient')) {
+          throw batchErr;
+        }
+
+        // Refresh auth token once and verify each document against the server so stale meta/token heals or exact failing doc/op surfaces
+        await user.getIdToken(true);
+        for (const [docId, entry] of chunk) {
+          const docRef = doc(db, 'hospitals', docId);
+          let serverSnap = null;
+          try {
+            serverSnap = await getDocFromServer(docRef);
+          } catch {
+            try {
+              serverSnap = await getDoc(docRef);
+            } catch {
+              serverSnap = null;
+            }
+          }
+          const existsOnServer = Boolean(serverSnap && serverSnap.exists());
+          const existingData = serverSnap && serverSnap.exists() ? serverSnap.data() : null;
+          const ownerUid = existingData ? String(existingData.ownerUid || user.uid) : user.uid;
+          const ownerEmail = existingData
+            ? String(existingData.ownerEmail || user.email)
+            : user.email!.slice(0, 160);
+          const createdAtValue = existingData?.createdAt ?? serverTimestamp();
+
+          const { payload } = buildHospitalFirestorePayload(
+            entry.hospital,
+            ownerUid,
+            ownerEmail,
+            createdAtValue,
+            entry.idx
+          );
+
+          try {
+            if (existsOnServer) {
+              await updateDoc(docRef, toHospitalUpdatePayload(payload));
+            } else {
+              await setDoc(docRef, payload);
+            }
+          } catch (singleErr) {
+            const ruleFailures = diagnoseHospitalCreateChecks(payload, docId, user.uid, user.email || '');
+            console.error(
+              'Failing hospital write docId:',
+              docId,
+              'existsOnServer:',
+              existsOnServer,
+              'ruleFailures:',
+              ruleFailures,
+              'payloadSample:',
+              JSON.stringify({
+                id: payload.id,
+                ownerUid: payload.ownerUid,
+                ownerEmail: payload.ownerEmail,
+                name: payload.name,
+                region: payload.region,
+                statusRisk: payload.statusRisk,
+                fiscalYear: payload.fiscalYear,
+                contractBillingType: payload.contractBillingType,
+                procurementDocKind: payload.procurementDocKind,
+                serviceUsageStatus: payload.serviceUsageStatus,
+                address: payload.address,
+                docKeys: payload.documents && typeof payload.documents === 'object' ? Object.keys(payload.documents as object) : null,
+                auditLogsLen: Array.isArray(payload.auditLogs) ? payload.auditLogs.length : -1,
+                attachedFilesLen: Array.isArray(payload.attachedFiles) ? payload.attachedFiles.length : -1,
+                monthlyBillingsLen: Array.isArray(payload.monthlyBillings) ? payload.monthlyBillings.length : -1,
+              })
+            );
+            const enrichedErr =
+              ruleFailures.length > 0 && singleErr instanceof Error
+                ? new Error(`${singleErr.message} | ruleChecks=${ruleFailures.join(';')}`)
+                : singleErr;
+            handleFirestoreError(
+              enrichedErr,
+              existsOnServer ? OperationType.UPDATE : OperationType.CREATE,
+              `hospitals/${docId}`
+            );
+          }
+        }
+      }
     }
 
     return savedCount;
   } catch (error) {
+    const rawMsg = error instanceof Error ? error.message : '';
+    if (rawMsg.startsWith('{') && rawMsg.includes('"operationType"')) {
+      throw error;
+    }
+    console.error('saveHospitalsBatchToFirestore unexpected error:', error);
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }

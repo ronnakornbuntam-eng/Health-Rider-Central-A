@@ -8,7 +8,7 @@ service cloud.firestore {
 
     // Reusable primitives
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function incoming() {
@@ -37,7 +37,8 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerifiedGmail() && (
-        request.auth.token.email.lower() in ['ronnakorn2558@gmail.com', 'ronnakornbuntam@gmail.com'] ||
+        request.auth.token.email.lower() == 'ronnakorn2558@gmail.com' ||
+        request.auth.token.email.lower() == 'ronnakornbuntam@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -190,7 +191,7 @@ service cloud.firestore {
           'poAmount', 'dailyBurnRate', 'estimatedRunoutDays',
           'amName', 'amPhone', 'amEmail',
           'statusRisk', 'legalStatus', 'stampDutyStatus', 'monthlyTransactions', 'lastUpdated',
-          'documents', 'attachedFiles', 'auditLogs',
+          'documents',
           'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
@@ -270,7 +271,7 @@ service cloud.firestore {
         (!('alertDescription' in data) || (data.alertDescription is string && data.alertDescription.size() <= 400)) &&
         (!('systemRecommendation' in data) || (data.systemRecommendation is string && data.systemRecommendation.size() <= 400)) &&
         isValidHospitalDocumentsMap(data.documents) &&
-        data.attachedFiles is list && data.attachedFiles.size() <= 50 && (data.attachedFiles.size() == 0 || data.attachedFiles[0] is map) &&
+        (!('attachedFiles' in data) || (data.attachedFiles is list && data.attachedFiles.size() >= 1 && data.attachedFiles.size() <= 50 && data.attachedFiles[0] is map)) &&
         (!('hasBankGuarantee' in data) || data.hasBankGuarantee is bool) &&
         (!('bankGuarantee' in data) || (
           data.bankGuarantee is map &&
@@ -280,8 +281,8 @@ service cloud.firestore {
             'uploadedAt', 'uploadedBy', 'notes'
           ])
         )) &&
-        (!('monthlyBillings' in data) || (data.monthlyBillings is list && data.monthlyBillings.size() <= 200 && (data.monthlyBillings.size() == 0 || data.monthlyBillings[0] is map))) &&
-        data.auditLogs is list && data.auditLogs.size() <= 100 && (data.auditLogs.size() == 0 || data.auditLogs[0] is map) &&
+        (!('monthlyBillings' in data) || (data.monthlyBillings is list && data.monthlyBillings.size() >= 1 && data.monthlyBillings.size() <= 200 && data.monthlyBillings[0] is map)) &&
+        (!('auditLogs' in data) || (data.auditLogs is list && data.auditLogs.size() >= 1 && data.auditLogs.size() <= 100 && data.auditLogs[0] is map)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
