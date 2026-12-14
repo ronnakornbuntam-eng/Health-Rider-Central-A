@@ -37,8 +37,8 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerifiedGmail() && (
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        request.auth.token.email == 'ronnakorn2558@gmail.com'
+        request.auth.token.email.lower() == 'ronnakorn2558@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
 
@@ -288,14 +288,14 @@ service cloud.firestore {
 
     match /users/{userId} {
       allow get: if isValidId(userId) && isVerifiedGmail() && (isOwner(userId) || isAdmin());
-      allow list: if isVerifiedGmail() && (isAdmin() || resource.data.uid == request.auth.uid);
+      allow list: if isVerifiedGmail() && (resource.data.uid == request.auth.uid || isAdmin());
 
       allow create: if isValidId(userId) &&
         isVerifiedGmail() &&
         isOwner(userId) &&
         isValidUserAccessProfile(incoming(), userId) &&
         incoming().uid == request.auth.uid &&
-        incoming().email == request.auth.token.email &&
+        incoming().email.lower() == request.auth.token.email.lower() &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
@@ -313,14 +313,14 @@ service cloud.firestore {
     }
 
     match /quotations/{quotationId} {
-      allow get: if isValidId(quotationId) && isVerifiedGmail() && (isAdmin() || existing().createdByUid == request.auth.uid);
-      allow list: if isVerifiedGmail() && (isAdmin() || resource.data.createdByUid == request.auth.uid);
+      allow get: if isValidId(quotationId) && isVerifiedGmail() && (existing().createdByUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedGmail() && (resource.data.createdByUid == request.auth.uid || isAdmin());
 
       allow create: if isValidId(quotationId) &&
         isVerifiedGmail() &&
         isValidQuotationRequest(incoming(), quotationId) &&
         incoming().createdByUid == request.auth.uid &&
-        incoming().createdByEmail == request.auth.token.email &&
+        incoming().createdByEmail.lower() == request.auth.token.email.lower() &&
         incoming().status == 'pending_approval' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
@@ -346,20 +346,20 @@ service cloud.firestore {
     }
 
     match /hospitals/{hospitalId} {
-      allow get: if isValidId(hospitalId) && isVerifiedGmail() && (isAdmin() || existing().ownerUid == request.auth.uid);
-      allow list: if isVerifiedGmail() && (isAdmin() || resource.data.ownerUid == request.auth.uid);
+      allow get: if isValidId(hospitalId) && isVerifiedGmail() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedGmail() && (resource.data.ownerUid == request.auth.uid || isAdmin());
 
       allow create: if isValidId(hospitalId) &&
         isVerifiedGmail() &&
         isValidHospitalRecord(incoming(), hospitalId) &&
         incoming().ownerUid == request.auth.uid &&
-        incoming().ownerEmail == request.auth.token.email &&
+        incoming().ownerEmail.lower() == request.auth.token.email.lower() &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
       allow update: if isValidId(hospitalId) &&
         isVerifiedGmail() &&
-        (isAdmin() || existing().ownerUid == request.auth.uid) &&
+        (existing().ownerUid == request.auth.uid || isAdmin()) &&
         isValidHospitalRecord(incoming(), hospitalId) &&
         incoming().id == existing().id &&
         incoming().ownerUid == existing().ownerUid &&
@@ -384,7 +384,7 @@ service cloud.firestore {
           'monthlyBillings', 'auditLogs', 'updatedAt'
         ]);
 
-      allow delete: if isValidId(hospitalId) && isVerifiedGmail() && (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow delete: if isValidId(hospitalId) && isVerifiedGmail() && (existing().ownerUid == request.auth.uid || isAdmin());
     }
 
     match /admins/{adminId} {

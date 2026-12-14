@@ -53,6 +53,7 @@ import {
   saveSingleHospitalToFirestore,
   deleteAllHospitalsFromFirestore,
   sanitizeHospitalDocId,
+  formatFirestoreErrorThai,
 } from './firebase';
 
 const STORAGE_KEY = 'healthrider_hospitals_data_v5';
@@ -463,12 +464,9 @@ export default function App() {
       );
     } catch (err) {
       setHasUnsavedHospitalChanges(true);
-      const msg =
-        err instanceof Error
-          ? 'นำเข้าลงตารางแล้ว แต่บันทึกขึ้นระบบฐานข้อมูลไม่สำเร็จ กรุณากดปุ่ม "บันทึกข้อมูล" ในหน้าทะเบียน'
-          : 'ไม่สามารถบันทึกข้อมูลได้';
-      triggerToast(msg);
-      throw err;
+      const reason = formatFirestoreErrorThai(err);
+      triggerToast(reason);
+      throw new Error(reason);
     } finally {
       setHospitalsSaving(false);
     }
@@ -495,7 +493,7 @@ export default function App() {
       );
     } catch (err) {
       console.error('Explicit hospital batch save failed:', err);
-      triggerToast('บันทึกข้อมูลเข้าสู่ระบบไม่สำเร็จ กรุณาตรวจสอบสิทธิ์การเชื่อมต่อแล้วลองอีกครั้ง');
+      triggerToast(formatFirestoreErrorThai(err));
     } finally {
       setHospitalsSaving(false);
     }

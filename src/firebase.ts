@@ -944,6 +944,37 @@ export async function saveSingleHospitalToFirestore(
   }
 }
 
+export function formatFirestoreErrorThai(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error || '');
+  let innerMsg = raw;
+  try {
+    const parsed = JSON.parse(raw) as { error?: string; operationType?: string; path?: string };
+    if (parsed && typeof parsed.error === 'string') {
+      innerMsg = parsed.error;
+    }
+  } catch {
+    // raw is already plain text
+  }
+
+  const lower = innerMsg.toLowerCase();
+  if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
+    return `ไม่มีสิทธิ์บันทึกข้อมูลลงฐานข้อมูล (permission-denied) — กรุณาตรวจสอบว่าเข้าสู่ระบบด้วยบัญชี Gmail ส่วนกลางที่ยืนยันอีเมลแล้ว (${auth.currentUser?.email || 'ยังไม่เข้าสู่ระบบ'})`;
+  }
+  if (lower.includes('unauthenticated') || lower.includes('เข้าสู่ระบบด้วยบัญชี gmail')) {
+    return 'ยังไม่ได้ยืนยันตัวตน Firebase Auth กรุณาออกจากระบบแล้วเข้าสู่ระบบด้วย Gmail ใหม่อีกครั้ง (unauthenticated)';
+  }
+  if (lower.includes('offline') || lower.includes('unavailable') || lower.includes('network') || lower.includes('failed to fetch')) {
+    return 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ฐานข้อมูลได้ในขณะนี้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง (unavailable)';
+  }
+  if (lower.includes('resource-exhausted') || lower.includes('maximum') || lower.includes('too large')) {
+    return `ขนาดข้อมูลหรือจำนวนรายการเกินขีดจำกัดต่อรอบ (${innerMsg})`;
+  }
+  if (lower.includes('invalid-argument') || lower.includes('unsupported field value')) {
+    return `รูปแบบข้อมูลบางคอลัมน์ไม่ถูกต้องสำหรับการบันทึก (${innerMsg})`;
+  }
+  return `บันทึกข้อมูลเข้าสู่ฐานข้อมูลไม่สำเร็จ (${innerMsg || 'unknown error'})`;
+}
+
 export async function saveHospitalsBatchToFirestore(
   hospitalsList: HospitalContract[]
 ): Promise<number> {
@@ -955,29 +986,37 @@ export async function saveHospitalsBatchToFirestore(
 
   const path = 'hospitals';
   try {
+    // Deduplicate by sanitized docId (last write wins) to prevent duplicate writes in the same batch
+    const dedupedMap = new Map<string, { hospital: HospitalContract; idx: number }>();
+    hospitalsList.forEach((hosp, idx) => {
+      const docId = sanitizeHospitalDocId(hosp.id, idx);
+      dedupedMap.set(docId, { hospital: { ...hosp, id: docId }, idx });
+    });
+    const dedupedEntries = Array.from(dedupedMap.entries());
+
     const existingMetaMap = await fetchExistingHospitalMetaMap(user.uid);
-    const BATCH_LIMIT = 400;
+    const BATCH_LIMIT = 100;
     let savedCount = 0;
 
-    for (let i = 0; i < hospitalsList.length; i += BATCH_LIMIT) {
-      const chunk = hospitalsList.slice(i, i + BATCH_LIMIT);
+    for (let i = 0; i < dedupedEntries.length; i += BATCH_LIMIT) {
+      const chunk = dedupedEntries.slice(i, i + BATCH_LIMIT);
       const batch = writeBatch(db);
 
-      chunk.forEach((hosp, chunkIdx) => {
-        const docId = sanitizeHospitalDocId(hosp.id, i + chunkIdx);
+      chunk.forEach(([docId, entry]) => {
         const existingMeta = existingMetaMap.get(docId);
-        const ownerUid = existingMeta ? existingMeta.ownerUid : user.uid;
-        const ownerEmail = existingMeta
-          ? existingMeta.ownerEmail
+        const hasValidExisting = Boolean(existingMeta && existingMeta.createdAt);
+        const ownerUid = hasValidExisting ? existingMeta!.ownerUid : user.uid;
+        const ownerEmail = hasValidExisting
+          ? existingMeta!.ownerEmail
           : user.email!.slice(0, 160);
-        const createdAtValue = existingMeta?.createdAt ?? serverTimestamp();
+        const createdAtValue = hasValidExisting ? existingMeta!.createdAt : serverTimestamp();
 
         const { payload } = buildHospitalFirestorePayload(
-          { ...hosp, id: docId },
+          entry.hospital,
           ownerUid,
           ownerEmail,
           createdAtValue,
-          i + chunkIdx
+          entry.idx
         );
 
         batch.set(doc(db, 'hospitals', docId), payload);

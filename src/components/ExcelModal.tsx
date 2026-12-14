@@ -11,6 +11,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { HospitalContract } from '../data/contractsData';
+import { formatFirestoreErrorThai } from '../firebase';
 import {
   HOSPITAL_EXCEL_COLUMNS,
   ExcelWorkbookPreview,
@@ -109,11 +110,7 @@ export const ExcelModal: React.FC<ExcelModalProps> = ({
         updated: preview.updateCount,
       });
     } catch (err) {
-      setParseError(
-        err instanceof Error
-          ? 'บันทึกข้อมูลเข้าสู่ฐานข้อมูลไม่สำเร็จ กรุณาลองกดปุ่มยืนยันอีกครั้ง หรือกด "บันทึกข้อมูล" ในหน้าทะเบียน'
-          : 'ไม่สามารถบันทึกข้อมูลได้'
-      );
+      setParseError(formatFirestoreErrorThai(err));
     } finally {
       setIsSavingImport(false);
     }
