@@ -239,7 +239,6 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState<boolean>(false);
   const [showAdvancedDetails, setShowAdvancedDetails] = useState<boolean>(false);
   const [selectedPresetHospitalId, setSelectedPresetHospitalId] = useState<string>('');
-  const [hospitalQuickSearch, setHospitalQuickSearch] = useState<string>('');
 
   // Close inline hospital autocomplete when clicking outside
   useEffect(() => {
@@ -416,21 +415,6 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
       ),
     [hospitals, currentRole]
   );
-
-  const visibleHospitals = useMemo(() => {
-    const q = hospitalQuickSearch.trim().toLowerCase();
-    const qNorm = normalizeHospitalQuery(hospitalQuickSearch);
-    if (!q) return allowedHospitals.slice(0, 60);
-    return allowedHospitals
-      .filter(
-        (h) =>
-          h.name.toLowerCase().includes(q) ||
-          (qNorm && normalizeHospitalQuery(h.name).includes(qNorm)) ||
-          h.hcode.includes(q) ||
-          h.province.toLowerCase().includes(q)
-      )
-      .slice(0, 60);
-  }, [allowedHospitals, hospitalQuickSearch]);
 
   // Inline autocomplete suggestions directly under Section 1 "ชื่อโรงพยาบาล"
   const inlineHospitalSuggestions = useMemo(() => {
@@ -1233,44 +1217,6 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         {/* LEFT COLUMN: Structured Data Entry Form (5 cols) */}
         <div className="xl:col-span-5 space-y-4">
-          {/* Quick-Fill from Hospital Registry */}
-          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-slate-800">
-                ดึงข้อมูลจากทะเบียนโรงพยาบาล (ทางเลือก)
-              </span>
-              <span className="text-[11px] text-slate-500">
-                {visibleHospitals.length} แห่ง
-              </span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <input
-                type="text"
-                disabled={isFormLockedForUser}
-                value={hospitalQuickSearch}
-                onChange={(e) => setHospitalQuickSearch(e.target.value)}
-                placeholder="พิมพ์ค้นหา รพ. หรือจังหวัด..."
-                className="w-full px-3 py-1.5 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-teal-600 focus:bg-white text-slate-900 disabled:opacity-60"
-              />
-              <select
-                disabled={isFormLockedForUser}
-                value={selectedPresetHospitalId}
-                onChange={(e) => {
-                  const found = hospitals.find((h) => h.id === e.target.value);
-                  if (found) applyHospitalToForm(found);
-                }}
-                className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-teal-600 text-slate-800 disabled:opacity-60"
-              >
-                <option value="">-- เลือกโรงพยาบาล --</option>
-                {visibleHospitals.map((h) => (
-                  <option key={h.id} value={h.id}>
-                    {h.name} ({h.province})
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
           {/* Section 1: ข้อมูลโรงพยาบาล */}
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3.5">
             <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
