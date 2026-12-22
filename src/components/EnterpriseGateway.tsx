@@ -29,6 +29,7 @@ import {
   signInWithGoogleAccount,
   sendPasswordReset,
   registerFirstTimeAccount,
+  registerGoogleFirstTimeAccount,
   resendVerificationEmailForCurrentUser,
   refreshCurrentAuthStatus,
   signOutUser,
@@ -42,6 +43,7 @@ import {
   RBAC_REGION_LABELS,
   RBAC_REGIONS,
   REGISTRATION_STATUS_LABELS,
+  isCentralOrSuperAdmin,
   normalizeUsername,
   validateUsernameThai,
   USERNAME_REGEX,
@@ -77,10 +79,10 @@ function formatThaiDateTime(iso?: string | null): string {
 }
 
 const REGISTER_REGION_CARDS: Array<{ id: RbacRegion; title: string; subtitle: string }> = [
-  { id: 'central', title: 'Central (ส่วนกลาง)', subtitle: 'ภาคกลาง · ตะวันออก · ตะวันตก' },
-  { id: 'north', title: 'North (ภาคเหนือ)', subtitle: 'โรงพยาบาลพื้นที่ภาคเหนือ' },
-  { id: 'isan', title: 'Northeastern (ภาคอีสาน)', subtitle: 'ภาคตะวันออกเฉียงเหนือ' },
-  { id: 'south', title: 'South (ภาคใต้)', subtitle: 'โรงพยาบาลพื้นที่ภาคใต้' },
+  { id: 'central', title: 'ส่วนกลาง (Central)', subtitle: 'ภาคกลาง · ตะวันออก · ตะวันตก' },
+  { id: 'north', title: 'ภาคเหนือ (North)', subtitle: 'โรงพยาบาลพื้นที่ภาคเหนือ' },
+  { id: 'isan', title: 'ภาคตะวันออกเฉียงเหนือ (Northeast)', subtitle: 'พื้นที่ภาคอีสาน' },
+  { id: 'south', title: 'ภาคใต้ (South)', subtitle: 'โรงพยาบาลพื้นที่ภาคใต้' },
 ];
 
 export const EnterpriseGateway: React.FC<EnterpriseGatewayProps> = ({
@@ -117,6 +119,18 @@ export const EnterpriseGateway: React.FC<EnterpriseGatewayProps> = ({
   // Status page action states
   const [isRefreshingStatus, setIsRefreshingStatus] = useState<boolean>(false);
   const [isResendingVerify, setIsResendingVerify] = useState<boolean>(false);
+
+  // Google First-Time Registration Form state
+  const [googleRegName, setGoogleRegName] = useState<string>(gateState?.displayName || '');
+  const [googleRegDepartment, setGoogleRegDepartment] = useState<string>('');
+  const [googleRegRegion, setGoogleRegRegion] = useState<RbacRegion>('central');
+  const [googleRegPhone, setGoogleRegPhone] = useState<string>('');
+
+  useEffect(() => {
+    if (gateState?.status === 'needs_registration' && gateState.displayName) {
+      setGoogleRegName((prev) => prev || gateState.displayName || '');
+    }
+  }, [gateState?.status, gateState?.displayName]);
 
   // Authenticated sales rep phone editor
   const [salesPhoneInput, setSalesPhoneInput] = useState<string>(userProfile?.phone || '');
@@ -264,6 +278,29 @@ export const EnterpriseGateway: React.FC<EnterpriseGatewayProps> = ({
     } catch (error: unknown) {
       setAuthError(
         error instanceof Error ? error.message : 'ไม่สามารถส่งคำขอสมัครใช้งานได้'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleGoogleRegistrationSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    setInfoMessage(null);
+    setIsSubmitting(true);
+    try {
+      const nextGate = await registerGoogleFirstTimeAccount({
+        name: googleRegName,
+        department: googleRegDepartment,
+        requestedRegion: googleRegRegion,
+        phone: googleRegPhone,
+      });
+      onGateStateChange?.(nextGate);
+      setInfoMessage('ส่งคำขอลงทะเบียนเรียบร้อยแล้ว กรุณารอ Super Admin อนุมัติก่อนเข้าใช้งานระบบ');
+    } catch (error: unknown) {
+      setAuthError(
+        error instanceof Error ? error.message : 'ไม่สามารถส่งคำขอลงทะเบียนได้ กรุณาลองใหม่อีกครั้ง'
       );
     } finally {
       setIsSubmitting(false);
@@ -445,13 +482,18 @@ export const EnterpriseGateway: React.FC<EnterpriseGatewayProps> = ({
               <span>ทีม / ภูมิภาคที่ได้รับมอบหมาย</span>
             </div>
             <div className="text-sm font-bold text-slate-900">
-              {userProfile.role === 'super_admin' ? 'ทุกภูมิภาค (All Regions)' : regionMeta.label}
+              {isCentralOrSuperAdmin(userProfile.role) ? 'ทุกภูมิภาค (All Regions)' : regionMeta.label}
             </div>
             <p className="text-[11px] text-slate-500 leading-relaxed">
-              {userProfile.role === 'super_admin'
-                ? 'สามารถเข้าถึง ภาคกลาง เหนือ อีสาน ตะวันออก ตะวันตก และใต้'
+              {isCentralOrSuperAdmin(userProfile.role)
+                ? 'สามารถเข้าถึง ภาคกลาง เหนือ ตะวันออกเฉียงเหนือ ตะวันออก ตะวันตก และใต้'
                 : `ครอบคลุมพื้นที่: ${regionMeta.thaiRegions.join(', ')}`}
             </p>
+            {userProfile.department && (
+              <p className="text-[11px] text-slate-600 pt-0.5">
+                หน่วยงาน/ทีม: <strong className="text-slate-800">{userProfile.department}</strong>
+              </p>
+            )}
           </div>
         </div>
 
@@ -469,7 +511,7 @@ export const EnterpriseGateway: React.FC<EnterpriseGatewayProps> = ({
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0" />
               <div>
                 <div className="text-[11px] text-slate-500">สถานะบัญชี</div>
-                <div className="font-semibold text-emerald-700">ใช้งานปกติ (Active)</div>
+                <div className="font-semibold text-emerald-700">อนุมัติแล้ว / ใช้งานปกติ</div>
               </div>
             </div>
             <button
@@ -566,6 +608,133 @@ export const EnterpriseGateway: React.FC<EnterpriseGatewayProps> = ({
   }
 
   // =========================================================================
+  // FIRST-TIME GOOGLE LOGIN REGISTRATION FORM
+  // =========================================================================
+  if (gateState?.status === 'needs_registration') {
+    return (
+      <form onSubmit={handleGoogleRegistrationSubmit} className="w-full space-y-4">
+        <div className="flex flex-col items-center text-center gap-2 pb-3 border-b border-slate-100">
+          <img
+            src="/assets/aistudio/local_life_logo_transparent.png"
+            alt="Local Life Platform Co., Ltd."
+            referrerPolicy="no-referrer"
+            className="h-9 w-auto object-contain"
+          />
+          <h1 className="text-lg font-bold text-slate-900">ลงทะเบียนเข้าใช้งานครั้งแรก</h1>
+          <p className="text-xs text-slate-500">
+            กรอกข้อมูลทีมและภูมิภาคเพื่อส่งคำขออนุมัติไปยัง Super Admin ก่อนเข้าใช้งานระบบ
+          </p>
+        </div>
+
+        {authError && (
+          <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start gap-2">
+            <AlertOctagon className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <span>{authError}</span>
+          </div>
+        )}
+
+        <div className="space-y-3 text-xs">
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              ชื่อ-นามสกุล <span className="text-rose-600">*</span>
+            </label>
+            <input
+              type="text"
+              required
+              value={googleRegName}
+              onChange={(e) => setGoogleRegName(e.target.value)}
+              placeholder="เช่น สมชาย ใจดี"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
+            />
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              Email (ดึงจากบัญชี Google อัตโนมัติ)
+            </label>
+            <input
+              type="email"
+              disabled
+              value={gateState.email}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-100 text-slate-600 font-mono"
+            />
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              หน่วยงาน / ทีม <span className="text-rose-600">*</span>
+            </label>
+            <input
+              type="text"
+              required
+              value={googleRegDepartment}
+              onChange={(e) => setGoogleRegDepartment(e.target.value)}
+              placeholder="เช่น ทีมขายโรงพยาบาลภาคเหนือ / ส่วนกลาง"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 focus:outline-none focus:border-sky-600"
+            />
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1.5">
+              ภูมิภาคที่สังกัด <span className="text-rose-600">*</span>
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {REGISTER_REGION_CARDS.map((card) => (
+                <button
+                  key={card.id}
+                  type="button"
+                  onClick={() => setGoogleRegRegion(card.id)}
+                  className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                    googleRegRegion === card.id
+                      ? 'border-sky-600 bg-sky-50 text-sky-900 ring-1 ring-sky-500/30'
+                      : 'border-slate-200 bg-white text-slate-700 hover:border-sky-300'
+                  }`}
+                >
+                  <div className="font-bold text-xs">{card.title}</div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">{card.subtitle}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              เบอร์ติดต่อ <span className="text-rose-600">*</span>
+            </label>
+            <input
+              type="tel"
+              required
+              value={googleRegPhone}
+              onChange={(e) => setGoogleRegPhone(e.target.value)}
+              placeholder="เช่น 081-234-5678"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-900 font-mono focus:outline-none focus:border-sky-600"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-2 pt-1">
+          <button
+            type="submit"
+            disabled={isSubmitting}
+            className="w-full py-2.5 px-4 bg-sky-600 hover:bg-sky-700 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+          >
+            {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
+            <span>ส่งคำขอสมัครใช้งาน (รอการอนุมัติ)</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleBackToLogin}
+            className="w-full py-2 px-4 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>ยกเลิกและกลับไปหน้าเข้าสู่ระบบ</span>
+          </button>
+        </div>
+      </form>
+    );
+  }
+
+  // =========================================================================
   // REGISTRATION STATUS PAGE (Pending / Approved / Rejected / Suspended)
   // =========================================================================
   if (gateState) {
@@ -642,6 +811,12 @@ export const EnterpriseGateway: React.FC<EnterpriseGatewayProps> = ({
                 {RBAC_REGION_LABELS[req.requestedRegion]?.label || req.requestedRegion}
               </span>
             </div>
+            {req.department && (
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">หน่วยงาน / ทีม:</span>
+                <span className="font-semibold text-slate-800">{req.department}</span>
+              </div>
+            )}
             {req.createdAt && (
               <div className="flex justify-between gap-2">
                 <span className="text-slate-500">วันที่ส่งคำขอ:</span>
@@ -942,7 +1117,7 @@ export const EnterpriseGateway: React.FC<EnterpriseGatewayProps> = ({
             </div>
             <div className="relative flex justify-center text-[11px]">
               <span className="bg-white px-2.5 text-slate-400">
-                หรือสำหรับผู้ดูแลที่ผูกบัญชี Google ไว้แล้ว
+                หรือเข้าสู่ระบบ / ลงทะเบียนครั้งแรกด้วย Google
               </span>
             </div>
           </div>

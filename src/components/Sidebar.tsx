@@ -358,7 +358,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
               <div className="text-[11px] font-medium text-sky-700 truncate">
                 {userProfile
-                  ? userProfile.role === 'super_admin'
+                  ? userProfile.role === 'super_admin' || userProfile.role === 'central_admin'
                     ? 'ทุกภูมิภาค (Central)'
                     : RBAC_REGION_LABELS[userProfile.region].label
                   : currentRole.tagline}
@@ -494,7 +494,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </p>
                 <p className="text-[11px] text-sky-700 font-semibold truncate leading-relaxed mt-0.5">
                   {userProfile
-                    ? `${RBAC_ROLE_LABELS[userProfile.role].shortLabel} · ${userProfile.role === 'super_admin' ? 'ทุกภูมิภาค' : RBAC_REGION_LABELS[userProfile.region].shortLabel}`
+                    ? `${RBAC_ROLE_LABELS[userProfile.role].shortLabel} · ${userProfile.role === 'super_admin' || userProfile.role === 'central_admin' ? 'ทุกภูมิภาค' : RBAC_REGION_LABELS[userProfile.region].shortLabel}`
                     : currentRole.badge}
                 </p>
               </div>

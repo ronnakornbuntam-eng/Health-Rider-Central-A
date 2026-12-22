@@ -129,6 +129,7 @@ export const RegistrationApprovalDashboard: React.FC<RegistrationApprovalDashboa
         name: approvingReq.name,
         username: approvingReq.username,
         phone: approvingReq.phone,
+        department: approvingReq.department,
         email: approvingReq.email,
         approvedRegion: selectedApproveRegion,
         role: selectedApproveRole,
@@ -526,6 +527,11 @@ export const RegistrationApprovalDashboard: React.FC<RegistrationApprovalDashboa
                 <div className="text-[11px] text-slate-600 mt-1">
                   ภูมิภาคที่ผู้สมัครเลือก: <strong>{RBAC_REGION_LABELS[approvingReq.requestedRegion].label}</strong>
                 </div>
+                {approvingReq.department && (
+                  <div className="text-[11px] text-slate-600 mt-0.5">
+                    หน่วยงาน / ทีม: <strong>{approvingReq.department}</strong>
+                  </div>
+                )}
               </div>
 
               <div>

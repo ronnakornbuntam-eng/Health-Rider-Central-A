@@ -51,6 +51,8 @@ import {
   normalizeUsername,
   validateUsernameThai,
   isBootstrappedSuperAdminEmail,
+  isApprovedUserStatus,
+  isCentralOrSuperAdmin,
   thaiRegionToRbacRegion,
   getThaiRegionsForRbac,
 } from './types/rbac';
@@ -259,7 +261,7 @@ function toIsoStringSafe(value: unknown): string | null {
 }
 
 function mapRegionScopeFromRbac(role: RbacRole, region: RbacRegion): RegionScopeValue {
-  if (role === 'super_admin') return 'all';
+  if (isCentralOrSuperAdmin(role)) return 'all';
   if (region === 'north') return 'ภาคเหนือ';
   if (region === 'isan') return 'ภาคตะวันออกเฉียงเหนือ';
   if (region === 'south') return 'ภาคใต้';
@@ -270,6 +272,7 @@ function parseUserProfileDoc(uid: string, data: DocumentData): RbacUserProfile {
   const rawRole = String(data.role || '');
   const validRole: RbacRole =
     rawRole === 'super_admin' ||
+    rawRole === 'central_admin' ||
     rawRole === 'regional_admin' ||
     rawRole === 'regional_user' ||
     rawRole === 'viewer'
@@ -285,12 +288,19 @@ function parseUserProfileDoc(uid: string, data: DocumentData): RbacUserProfile {
       : thaiRegionToRbacRegion(typeof data.regionScope === 'string' ? data.regionScope : null);
 
   const rawStatus = String(data.status || 'active');
-  const validStatus: RbacUserStatus = rawStatus === 'inactive' ? 'inactive' : 'active';
+  const validStatus: RbacUserStatus =
+    rawStatus === 'approved' ||
+    rawStatus === 'pending' ||
+    rawStatus === 'rejected' ||
+    rawStatus === 'inactive'
+      ? rawStatus
+      : 'active';
 
   const name = String(data.name || data.displayName || String(data.email || '').split('@')[0] || 'ผู้ใช้งาน').trim();
 
   const rawUsername = typeof data.username === 'string' ? normalizeUsername(data.username) : '';
   const rawPhone = typeof data.phone === 'string' ? data.phone.trim() : '';
+  const rawDepartment = typeof data.department === 'string' ? data.department.trim() : '';
 
   return {
     uid,
@@ -299,6 +309,7 @@ function parseUserProfileDoc(uid: string, data: DocumentData): RbacUserProfile {
     displayName: typeof data.displayName === 'string' ? data.displayName : name,
     email: normalizeEmail(String(data.email || '')),
     ...(rawPhone ? { phone: rawPhone } : {}),
+    ...(rawDepartment ? { department: rawDepartment } : {}),
     role: validRole,
     region: validRegion,
     status: validStatus,
@@ -425,6 +436,7 @@ function parseRegistrationRequestDoc(
   const rawRole = data.role ? String(data.role) : '';
   const role: RbacRole | null =
     rawRole === 'super_admin' ||
+    rawRole === 'central_admin' ||
     rawRole === 'regional_admin' ||
     rawRole === 'regional_user' ||
     rawRole === 'viewer'
@@ -436,6 +448,7 @@ function parseRegistrationRequestDoc(
     rawStatus === 'approved' || rawStatus === 'rejected' ? rawStatus : 'pending';
 
   const rawUsername = typeof data.username === 'string' ? normalizeUsername(data.username) : '';
+  const rawDepartment = typeof data.department === 'string' ? data.department.trim() : '';
 
   return {
     id,
@@ -444,6 +457,7 @@ function parseRegistrationRequestDoc(
     ...(rawUsername ? { username: rawUsername } : {}),
     email: normalizeEmail(String(data.email || '')),
     phone: String(data.phone || '').trim(),
+    ...(rawDepartment ? { department: rawDepartment } : {}),
     employeeId: String(data.employeeId || '').trim(),
     requestedRegion,
     approvedRegion,
@@ -495,8 +509,24 @@ async function resolveAndValidateRbacProfile(
           gateState: {
             status: reqRecord.status,
             email,
+            displayName: reqRecord.name || fbUser.displayName || '',
             emailVerified: fbUser.emailVerified,
             request: reqRecord,
+          },
+        };
+      }
+
+      // First-time Google Login: keep signed in to collect department, region & phone as pending request
+      const isGoogleUser = fbUser.providerData?.some((p) => p.providerId === 'google.com');
+      if (isGoogleUser) {
+        cachedRbacProfile = null;
+        return {
+          profile: null,
+          gateState: {
+            status: 'needs_registration',
+            email,
+            displayName: fbUser.displayName || '',
+            emailVerified: fbUser.emailVerified,
           },
         };
       }
@@ -556,7 +586,7 @@ async function resolveAndValidateRbacProfile(
       !data.region ||
       !data.status ||
       data.role !== 'super_admin' ||
-      data.status !== 'active'
+      !isApprovedUserStatus(String(data.status))
     );
 
   if (needsLegacyUpgrade) {
@@ -598,18 +628,30 @@ async function resolveAndValidateRbacProfile(
 
   const profile = parseUserProfileDoc(fbUser.uid, data);
 
-  if (profile.status !== 'active') {
+  if (!isApprovedUserStatus(profile.status)) {
+    const blockedStatus =
+      profile.status === 'pending'
+        ? 'pending'
+        : profile.status === 'rejected'
+        ? 'rejected'
+        : 'suspended';
+    const blockedMsg =
+      blockedStatus === 'pending'
+        ? 'บัญชีของคุณอยู่ระหว่างรอ Super Admin อนุมัติ ยังไม่สามารถเข้าใช้งานระบบใบเสนอราคาได้'
+        : blockedStatus === 'rejected'
+        ? 'คำขอใช้งานบัญชีนี้ไม่ได้รับการอนุมัติ กรุณาติดต่อผู้ดูแลระบบส่วนกลาง'
+        : 'บัญชีผู้ใช้งานนี้ถูกระงับการใช้งาน (Suspended) กรุณาติดต่อผู้ดูแลระบบส่วนกลาง';
     await signOut(auth);
     cachedRbacProfile = null;
     return {
       profile: null,
       gateState: {
-        status: 'suspended',
+        status: blockedStatus,
         email,
         emailVerified: fbUser.emailVerified,
-        message: 'บัญชีผู้ใช้งานนี้ถูกระงับการใช้งาน (Suspended) กรุณาติดต่อผู้ดูแลระบบส่วนกลาง',
+        message: blockedMsg,
       },
-      errorMessage: 'บัญชีผู้ใช้งานนี้ถูกระงับการใช้งาน (Suspended) กรุณาติดต่อผู้ดูแลระบบส่วนกลาง',
+      errorMessage: blockedMsg,
     };
   }
 
@@ -718,12 +760,96 @@ export async function signInWithGoogleAccount(): Promise<AuthResolveResult> {
       action: 'LOGIN_GOOGLE',
       module: 'auth',
       targetId: result.profile.uid,
-      region: result.profile.role === 'super_admin' ? 'central' : result.profile.region,
+      region: isCentralOrSuperAdmin(result.profile.role) ? 'central' : result.profile.region,
       details: `เข้าสู่ระบบด้วย Google (${result.profile.email})`,
     });
   }
 
   return result;
+}
+
+export async function registerGoogleFirstTimeAccount(params: {
+  name: string;
+  department: string;
+  requestedRegion: RbacRegion;
+  phone: string;
+}): Promise<AuthRegistrationGateState> {
+  const fbUser = auth.currentUser;
+  if (!fbUser || !fbUser.email) {
+    throw new Error('กรุณาเข้าสู่ระบบด้วย Google ก่อนกรอกแบบฟอร์มลงทะเบียน');
+  }
+
+  const name = params.name.trim().slice(0, 120);
+  const department = params.department.trim().slice(0, 120);
+  const phone = params.phone.trim().slice(0, 30);
+  const email = normalizeEmail(fbUser.email);
+
+  if (!name) throw new Error('กรุณากรอกชื่อ-นามสกุล');
+  if (!department) throw new Error('กรุณากรอกหน่วยงาน / ทีม');
+  if (phone.length < 6) throw new Error('กรุณากรอกเบอร์ติดต่อให้ถูกต้อง (อย่างน้อย 6 หลัก)');
+
+  const reqRef = doc(db, 'registration_requests', fbUser.uid);
+  const existingReqSnap = await getDoc(reqRef).catch(() => null);
+
+  const requestFields = {
+    name,
+    phone,
+    department,
+    employeeId: '',
+    requestedRegion: params.requestedRegion,
+    approvedRegion: null,
+    role: null,
+    status: 'pending' as RegistrationRequestStatus,
+    rejectionReason: null,
+    createdAt: serverTimestamp(),
+    reviewedAt: null,
+    reviewedBy: null,
+  };
+
+  try {
+    if (existingReqSnap && existingReqSnap.exists()) {
+      await updateDoc(reqRef, requestFields);
+    } else {
+      await setDoc(reqRef, {
+        uid: fbUser.uid,
+        email,
+        ...requestFields,
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      existingReqSnap && existingReqSnap.exists() ? OperationType.UPDATE : OperationType.CREATE,
+      `registration_requests/${fbUser.uid}`
+    );
+  }
+
+  const createdRecord: RegistrationRequestRecord = {
+    id: fbUser.uid,
+    uid: fbUser.uid,
+    name,
+    email,
+    phone,
+    department,
+    employeeId: '',
+    requestedRegion: params.requestedRegion,
+    approvedRegion: null,
+    role: null,
+    status: 'pending',
+    rejectionReason: null,
+    createdAt: new Date().toISOString(),
+    reviewedAt: null,
+    reviewedBy: null,
+  };
+
+  cachedRbacProfile = null;
+  return {
+    status: 'pending',
+    email,
+    displayName: name,
+    emailVerified: fbUser.emailVerified,
+    request: createdRecord,
+  };
 }
 
 export async function registerFirstTimeAccount(params: {
@@ -1046,6 +1172,7 @@ export async function approveRegistrationRequest(params: {
   name: string;
   username?: string;
   phone?: string;
+  department?: string;
   email: string;
   approvedRegion: RbacRegion;
   role: RbacRole;
@@ -1057,6 +1184,7 @@ export async function approveRegistrationRequest(params: {
   const normalizedUsername = params.username ? normalizeUsername(params.username) : '';
   const validUsername = normalizedUsername && USERNAME_REGEX.test(normalizedUsername) ? normalizedUsername : '';
   const cleanPhone = (params.phone || '').trim().slice(0, 30);
+  const cleanDepartment = (params.department || '').trim().slice(0, 120);
 
   const reqRef = doc(db, 'registration_requests', params.requestId);
   const userRef = doc(db, 'users', params.uid);
@@ -1078,9 +1206,10 @@ export async function approveRegistrationRequest(params: {
       displayName: params.name.trim().slice(0, 120),
       ...(validUsername ? { username: validUsername } : {}),
       ...(cleanPhone ? { phone: cleanPhone } : {}),
+      ...(cleanDepartment ? { department: cleanDepartment } : {}),
       role: params.role,
       region: params.approvedRegion,
-      status: 'active',
+      status: 'approved',
       regionScope: mapRegionScopeFromRbac(params.role, params.approvedRegion),
       updatedAt: serverTimestamp(),
     });
@@ -1091,10 +1220,11 @@ export async function approveRegistrationRequest(params: {
       displayName: params.name.trim().slice(0, 120),
       ...(validUsername ? { username: validUsername } : {}),
       ...(cleanPhone ? { phone: cleanPhone } : {}),
+      ...(cleanDepartment ? { department: cleanDepartment } : {}),
       email: normalizeEmail(params.email),
       role: params.role,
       region: params.approvedRegion,
-      status: 'active',
+      status: 'approved',
       regionScope: mapRegionScopeFromRbac(params.role, params.approvedRegion),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -1170,7 +1300,7 @@ export async function logActivity(params: {
   if (!currentUser || !profile) return;
 
   const effectiveRegion: RbacRegion | 'all' =
-    profile.role === 'super_admin'
+    isCentralOrSuperAdmin(profile.role)
       ? params.region || 'central'
       : profile.region;
 
@@ -1195,8 +1325,8 @@ export function subscribeActivityLogs(
   onData: (logs: ActivityLogRecord[]) => void,
   onError?: (errorMessage: string) => void
 ): () => void {
-  const isSuper = profile.role === 'super_admin';
-  const q = isSuper
+  const canViewAll = isCentralOrSuperAdmin(profile.role);
+  const q = canViewAll
     ? query(collection(db, 'activity_logs'), limit(250))
     : query(
         collection(db, 'activity_logs'),
@@ -1413,7 +1543,7 @@ export async function updateRbacUserProfile(
   const action =
     updates.status === 'inactive'
       ? 'SUSPEND_USER'
-      : updates.status === 'active'
+      : updates.status && isApprovedUserStatus(updates.status)
       ? 'ACTIVATE_USER'
       : 'UPDATE_USER';
 
@@ -1578,12 +1708,12 @@ export function subscribeQuotations(
   }
 
   const profile = cachedRbacProfile;
-  const isSuper = canListAll || profile?.role === 'super_admin';
+  const isAllScope = canListAll || isCentralOrSuperAdmin(profile?.role);
   const allowedThaiRegions = profile
     ? getThaiRegionsForRbac(profile.role, profile.region)
     : ALL_THAI_REGIONS;
 
-  const q = isSuper
+  const q = isAllScope
     ? query(collection(db, 'quotations'), limit(300))
     : query(
         collection(db, 'quotations'),
@@ -1597,11 +1727,11 @@ export function subscribeQuotations(
       const records: QuotationFirestoreRecord[] = snapshot.docs.map((d) => {
         const data = d.data();
         return {
-          id: String(data.id || d.id),
+          id: String(data.id || data.quotationId || d.id),
           quotationNumber: String(data.quotationNumber || ''),
           sequenceNumber: Number(data.sequenceNumber || 1),
           region: (data.region as ThaiRegionName) || 'ภาคกลาง',
-          createdByUid: String(data.createdByUid || ''),
+          createdByUid: String(data.createdByUid || data.createdBy || ''),
           createdByEmail: String(data.createdByEmail || ''),
           createdByName: String(data.createdByName || ''),
           status: (data.status as QuotationApprovalStatus) || 'pending_approval',
@@ -1639,27 +1769,51 @@ export async function submitQuotationToCentral(params: {
   if (!fbUser || !fbUser.email || !profile) {
     throw new Error('กรุณาเข้าสู่ระบบก่อนส่งใบเสนอราคา');
   }
+  if (!isApprovedUserStatus(profile.status)) {
+    throw new Error('บัญชีของคุณยังไม่ได้รับอนุมัติ ไม่สามารถสร้างใบเสนอราคาได้');
+  }
   if (profile.role === 'viewer') {
     throw new Error('สิทธิ์ Viewer ไม่สามารถสร้างหรือแก้ไขใบเสนอราคาได้');
   }
 
+  // Ensure regional users always submit within their own approved profile region
+  const allowedThaiRegions = getThaiRegionsForRbac(profile.role, profile.region);
+  const safeRegion: ThaiRegionName = isCentralOrSuperAdmin(profile.role)
+    ? (ALL_THAI_REGIONS.includes(params.region) ? params.region : 'ภาคกลาง')
+    : allowedThaiRegions.includes(params.region)
+    ? params.region
+    : allowedThaiRegions[0];
+
+  const isExistingCandidate = Boolean(params.existingId);
   const recordId = sanitizeHospitalDocId(
     params.existingId || `qt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
   );
   const cleanForm = sanitizeQuotationFormData(params.formData);
   const docRef = doc(db, 'quotations', recordId);
 
-  const existingSnap = await getDoc(docRef);
-  if (existingSnap.exists()) {
+  let isUpdate = false;
+  if (isExistingCandidate) {
     try {
-      await updateDoc(docRef, {
-        quotationNumber: params.quotationNumber.slice(0, 40),
-        sequenceNumber: Math.max(1, Math.floor(params.sequenceNumber)),
-        region: params.region,
-        status: 'pending_approval',
-        formData: cleanForm,
-        updatedAt: serverTimestamp(),
-      });
+      const existingSnap = await getDoc(docRef);
+      isUpdate = existingSnap.exists();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, `quotations/${recordId}`);
+    }
+  }
+
+  if (isUpdate) {
+    const updatePayload: Record<string, unknown> = {
+      quotationNumber: params.quotationNumber.slice(0, 40),
+      sequenceNumber: Math.max(1, Math.floor(params.sequenceNumber)),
+      status: 'pending_approval',
+      formData: cleanForm,
+      updatedAt: serverTimestamp(),
+    };
+    if (isCentralOrSuperAdmin(profile.role)) {
+      updatePayload.region = safeRegion;
+    }
+    try {
+      await updateDoc(docRef, updatePayload);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `quotations/${recordId}`);
     }
@@ -1667,10 +1821,12 @@ export async function submitQuotationToCentral(params: {
     try {
       await setDoc(docRef, {
         id: recordId,
+        quotationId: recordId,
         quotationNumber: params.quotationNumber.slice(0, 40),
         sequenceNumber: Math.max(1, Math.floor(params.sequenceNumber)),
-        region: params.region,
+        region: safeRegion,
         createdByUid: fbUser.uid,
+        createdBy: fbUser.uid,
         createdByEmail: normalizeEmail(fbUser.email),
         createdByName: String(profile.name || fbUser.email).slice(0, 120),
         status: 'pending_approval',
@@ -1681,15 +1837,30 @@ export async function submitQuotationToCentral(params: {
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
+      // Log live user profile metadata to make any permission issue immediately diagnosable
+      try {
+        const uSnap = await getDoc(doc(db, 'users', fbUser.uid));
+        console.error('Quotation create denied — live user profile:', {
+          uid: fbUser.uid,
+          email: fbUser.email,
+          emailVerified: fbUser.emailVerified,
+          safeRegion,
+          clientRole: profile.role,
+          clientStatus: profile.status,
+          dbUser: uSnap.exists() ? uSnap.data() : 'MISSING',
+        });
+      } catch {
+        // ignore secondary diagnostic read failure
+      }
       handleFirestoreError(err, OperationType.CREATE, `quotations/${recordId}`);
     }
   }
 
   void logActivity({
-    action: existingSnap.exists() ? 'UPDATE_QUOTATION' : 'CREATE_QUOTATION',
+    action: isUpdate ? 'UPDATE_QUOTATION' : 'CREATE_QUOTATION',
     module: 'quotations',
     targetId: recordId,
-    region: thaiRegionToRbacRegion(params.region),
+    region: thaiRegionToRbacRegion(safeRegion),
     details: `ส่งใบเสนอราคา ${params.quotationNumber} (${cleanForm.hospitalName})`,
   });
 
@@ -1706,8 +1877,8 @@ export async function approveQuotationByCentral(params: {
 }): Promise<void> {
   const fbUser = auth.currentUser;
   const profile = cachedRbacProfile;
-  if (!fbUser || !fbUser.email || !profile || profile.role !== 'super_admin') {
-    throw new Error('เฉพาะ Super Admin ส่วนกลางเท่านั้นที่อนุมัติใบเสนอราคาได้');
+  if (!fbUser || !fbUser.email || !profile || !isCentralOrSuperAdmin(profile.role)) {
+    throw new Error('เฉพาะ Central Admin หรือ Super Admin ส่วนกลางเท่านั้นที่อนุมัติใบเสนอราคาได้');
   }
 
   const recordId = sanitizeHospitalDocId(params.id);
@@ -1744,8 +1915,8 @@ export async function requestQuotationRevisionByCentral(params: {
   id: string;
   reviewNote: string;
 }): Promise<void> {
-  if (!cachedRbacProfile || cachedRbacProfile.role !== 'super_admin') {
-    throw new Error('เฉพาะ Super Admin ส่วนกลางเท่านั้นที่ส่งกลับแก้ไขได้');
+  if (!cachedRbacProfile || !isCentralOrSuperAdmin(cachedRbacProfile.role)) {
+    throw new Error('เฉพาะ Central Admin หรือ Super Admin ส่วนกลางเท่านั้นที่ส่งกลับแก้ไขได้');
   }
   const recordId = sanitizeHospitalDocId(params.id);
   try {

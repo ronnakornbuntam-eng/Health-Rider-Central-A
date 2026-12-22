@@ -47,6 +47,8 @@ import {
   RegistrationRequestRecord,
   buildRoleConfigFromRbac,
   getRbacPermissions,
+  isApprovedUserStatus,
+  isCentralOrSuperAdmin,
 } from './types/rbac';
 import {
   getCurrentAuthorizedUser,
@@ -77,7 +79,7 @@ export default function App() {
   const [registrationsLoading, setRegistrationsLoading] = useState<boolean>(false);
   const [registrationsError, setRegistrationsError] = useState<string | null>(null);
 
-  const isAuthenticated = Boolean(userProfile && userProfile.status === 'active');
+  const isAuthenticated = Boolean(userProfile && isApprovedUserStatus(userProfile.status));
   const loggedInEmail = userProfile?.email || '';
   const loggedInDisplayName = userProfile?.name || '';
   const rbacPerms = userProfile ? getRbacPermissions(userProfile.role) : null;
@@ -198,7 +200,7 @@ export default function App() {
   // Persist session via Firebase Auth onAuthStateChanged & enforce RBAC status == 'active'
   useEffect(() => {
     const unsub = subscribeToAuthState((profile, errMsg, gateState) => {
-      if (profile && profile.status === 'active') {
+      if (profile && isApprovedUserStatus(profile.status)) {
         setUserProfile(profile);
         setAuthGateError(null);
         setAuthGateState(null);
@@ -495,7 +497,7 @@ export default function App() {
     setAuthGateState(null);
     setIsAuthReady(true);
     triggerToast(`เข้าสู่ระบบสำเร็จ (${profile.name} · ${profile.role})`);
-    setCurrentView(profile.role === 'super_admin' ? 'central_inbox' : 'command');
+    setCurrentView(isCentralOrSuperAdmin(profile.role) ? 'central_inbox' : 'command');
   };
 
   const handleLogout = async () => {

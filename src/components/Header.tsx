@@ -27,7 +27,7 @@ import {
   Settings,
 } from 'lucide-react';
 import { RoleConfig, HospitalContract } from '../data/contractsData';
-import { RbacUserProfile, RBAC_ROLE_LABELS, RBAC_REGION_LABELS } from '../types/rbac';
+import { RbacUserProfile, RBAC_ROLE_LABELS, RBAC_REGION_LABELS, isCentralOrSuperAdmin } from '../types/rbac';
 import { ViewType } from './Sidebar';
 
 interface HeaderProps {
@@ -328,7 +328,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <span className="inline-flex items-center gap-0.5">
                   <MapPin className="w-2.5 h-2.5" />
                   {userProfile
-                    ? userProfile.role === 'super_admin'
+                    ? isCentralOrSuperAdmin(userProfile.role)
                       ? 'ทุกภูมิภาค'
                       : RBAC_REGION_LABELS[userProfile.region].shortLabel
                     : currentRole.tagline}

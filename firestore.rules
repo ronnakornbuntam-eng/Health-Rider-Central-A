@@ -64,15 +64,27 @@ service cloud.firestore {
       return get(userDocPath()).data;
     }
 
+    function isApprovedStatus(status) {
+      return status is string && status in ['active', 'approved'];
+    }
+
     function isActiveRbacUser() {
-      return isBootstrappedSuperAdmin() || (hasUserProfile() && myProfile().status == 'active');
+      return isBootstrappedSuperAdmin() || (hasUserProfile() && isApprovedStatus(myProfile().status));
     }
 
     function isSuperAdmin() {
       return isBootstrappedSuperAdmin() || (
         hasUserProfile() &&
-        myProfile().status == 'active' &&
+        isApprovedStatus(myProfile().status) &&
         myProfile().role == 'super_admin'
+      );
+    }
+
+    function isCentralAdmin() {
+      return isSuperAdmin() || (
+        hasUserProfile() &&
+        isApprovedStatus(myProfile().status) &&
+        myProfile().role == 'central_admin'
       );
     }
 
@@ -82,18 +94,18 @@ service cloud.firestore {
 
     function isRegionalAdmin() {
       return hasUserProfile() &&
-        myProfile().status == 'active' &&
+        isApprovedStatus(myProfile().status) &&
         myProfile().role == 'regional_admin';
     }
 
     function isRegionalUser() {
       return hasUserProfile() &&
-        myProfile().status == 'active' &&
+        isApprovedStatus(myProfile().status) &&
         myProfile().role == 'regional_user';
     }
 
     function canWriteRegionData() {
-      return isSuperAdmin() || isRegionalAdmin() || isRegionalUser();
+      return isCentralAdmin() || isRegionalAdmin() || isRegionalUser();
     }
 
     function canDeleteRegionData() {
@@ -104,7 +116,7 @@ service cloud.firestore {
       return role is string &&
         role.size() >= 1 &&
         role.size() <= 32 &&
-        role in ['super_admin', 'regional_admin', 'regional_user', 'viewer'];
+        role in ['super_admin', 'central_admin', 'regional_admin', 'regional_user', 'viewer'];
     }
 
     function isValidRbacRegion(region) {
@@ -118,7 +130,7 @@ service cloud.firestore {
       return status is string &&
         status.size() >= 1 &&
         status.size() <= 16 &&
-        status in ['active', 'inactive'];
+        status in ['active', 'approved', 'inactive', 'pending', 'rejected'];
     }
 
     function isValidRegionScope(scope) {
@@ -136,9 +148,9 @@ service cloud.firestore {
     }
 
     function matchesMyThaiRegion(thaiRegion) {
-      return isSuperAdmin() || (
+      return isCentralAdmin() || (
         hasUserProfile() &&
-        myProfile().status == 'active' && (
+        isApprovedStatus(myProfile().status) && (
           (myProfile().region == 'central' && thaiRegion in ['ภาคกลาง', 'ภาคตะวันออก', 'ภาคตะวันตก']) ||
           (myProfile().region == 'north' && thaiRegion == 'ภาคเหนือ') ||
           (myProfile().region == 'isan' && thaiRegion == 'ภาคตะวันออกเฉียงเหนือ') ||
@@ -148,9 +160,9 @@ service cloud.firestore {
     }
 
     function matchesMyRbacRegion(rbacRegion) {
-      return isSuperAdmin() || (
+      return isCentralAdmin() || (
         hasUserProfile() &&
-        myProfile().status == 'active' &&
+        isApprovedStatus(myProfile().status) &&
         myProfile().region == rbacRegion
       );
     }
@@ -158,7 +170,7 @@ service cloud.firestore {
     function isValidRbacUser(data, userId) {
       return data.keys().hasAll(['name', 'email', 'role', 'region', 'status', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'uid', 'name', 'displayName', 'username', 'email', 'phone', 'role', 'region', 'status',
+          'uid', 'name', 'displayName', 'username', 'email', 'phone', 'department', 'role', 'region', 'status',
           'photoURL', 'regionScope', 'createdAt', 'updatedAt', 'lastLoginAt'
         ]) &&
         (!('uid' in data) || (data.uid is string && isValidId(data.uid) && data.uid == userId)) &&
@@ -167,6 +179,7 @@ service cloud.firestore {
         (!('username' in data) || data.username == null || isValidUsername(data.username)) &&
         isValidEmail(data.email) &&
         (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 30)) &&
+        (!('department' in data) || data.department == null || (data.department is string && data.department.size() <= 120)) &&
         isValidRbacRole(data.role) &&
         isValidRbacRegion(data.region) &&
         isValidRbacStatus(data.status) &&
@@ -198,7 +211,7 @@ service cloud.firestore {
           'status', 'rejectionReason', 'createdAt', 'reviewedAt', 'reviewedBy'
         ]) &&
         data.keys().hasOnly([
-          'uid', 'name', 'username', 'email', 'phone', 'employeeId',
+          'uid', 'name', 'username', 'email', 'phone', 'department', 'employeeId',
           'requestedRegion', 'approvedRegion', 'role',
           'status', 'rejectionReason', 'createdAt', 'reviewedAt', 'reviewedBy'
         ]) &&
@@ -207,6 +220,7 @@ service cloud.firestore {
         (!('username' in data) || data.username == null || isValidUsername(data.username)) &&
         isValidEmail(data.email) &&
         data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 30 &&
+        (!('department' in data) || data.department == null || (data.department is string && data.department.size() <= 120)) &&
         data.employeeId is string && data.employeeId.size() <= 40 &&
         isValidRbacRegion(data.requestedRegion) &&
         (data.approvedRegion == null || isValidRbacRegion(data.approvedRegion)) &&
@@ -268,17 +282,19 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'quotationNumber', 'sequenceNumber', 'region',
-          'createdByUid', 'createdByEmail', 'createdByName',
+          'id', 'quotationId', 'quotationNumber', 'sequenceNumber', 'region',
+          'createdByUid', 'createdBy', 'createdByEmail', 'createdByName',
           'status', 'formData', 'centralPreparerName', 'centralApproverName',
           'reviewNote', 'approvedByEmail', 'approvedByName', 'approvedAtLabel',
           'createdAt', 'updatedAt'
         ]) &&
         data.id is string && isValidId(data.id) && data.id == quotationId &&
+        (!('quotationId' in data) || (data.quotationId is string && isValidId(data.quotationId) && data.quotationId == quotationId)) &&
         data.quotationNumber is string && data.quotationNumber.size() >= 1 && data.quotationNumber.size() <= 40 &&
         data.sequenceNumber is int && data.sequenceNumber >= 1 &&
         isValidThaiRegion(data.region) &&
         data.createdByUid is string && isValidId(data.createdByUid) &&
+        (!('createdBy' in data) || (data.createdBy is string && isValidId(data.createdBy) && data.createdBy == data.createdByUid)) &&
         isValidEmail(data.createdByEmail) &&
         data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120 &&
         data.status is string && data.status in ['pending_approval', 'approved', 'revision_requested'] &&
@@ -498,13 +514,13 @@ service cloud.firestore {
           (
             isSuperAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'uid', 'name', 'displayName', 'username', 'phone', 'role', 'region', 'status',
+              'uid', 'name', 'displayName', 'username', 'phone', 'department', 'role', 'region', 'status',
               'photoURL', 'regionScope', 'lastLoginAt', 'updatedAt'
             ])
           ) || (
             isOwner(userId) &&
-            existing().status == 'active' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'lastLoginAt', 'updatedAt'])
+            isApprovedStatus(existing().status) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'department', 'lastLoginAt', 'updatedAt'])
           )
         );
 
@@ -516,17 +532,17 @@ service cloud.firestore {
     // =========================================================================
     match /activity_logs/{logId} {
       allow get: if isValidId(logId) && isActiveRbacUser() && (
-        isSuperAdmin() || resource == null || matchesMyRbacRegion(existing().region)
+        isCentralAdmin() || resource == null || matchesMyRbacRegion(existing().region)
       );
       allow list: if isActiveRbacUser() && (
-        isSuperAdmin() || matchesMyRbacRegion(existing().region)
+        isCentralAdmin() || matchesMyRbacRegion(existing().region)
       );
 
       allow create: if isValidId(logId) &&
         isActiveRbacUser() &&
         isValidActivityLog(incoming()) &&
         incoming().timestamp == request.time && (
-          isSuperAdmin() || incoming().region == myProfile().region
+          isCentralAdmin() || incoming().region == myProfile().region
         );
 
       allow update, delete: if false;
@@ -584,7 +600,7 @@ service cloud.firestore {
           incoming().reviewedBy == null &&
           incoming().createdAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'username', 'phone', 'employeeId', 'requestedRegion',
+            'name', 'username', 'phone', 'department', 'employeeId', 'requestedRegion',
             'approvedRegion', 'role', 'status', 'rejectionReason',
             'createdAt', 'reviewedAt', 'reviewedBy'
           ])
@@ -627,14 +643,14 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // QUOTATIONS (Regional Scoped, Super Admin Approval Only)
+    // QUOTATIONS (Regional Scoped, Central Admin & Super Admin Full Scope)
     // =========================================================================
     match /quotations/{quotationId} {
       allow get: if isValidId(quotationId) && isActiveRbacUser() && (
-        isSuperAdmin() || resource == null || matchesMyThaiRegion(existing().region)
+        isCentralAdmin() || resource == null || matchesMyThaiRegion(existing().region)
       );
       allow list: if isActiveRbacUser() && (
-        isSuperAdmin() || matchesMyThaiRegion(existing().region)
+        isCentralAdmin() || matchesMyThaiRegion(existing().region)
       );
 
       allow create: if isValidId(quotationId) &&
@@ -642,6 +658,7 @@ service cloud.firestore {
         canWriteRegionData() &&
         isValidQuotationRequest(incoming(), quotationId) &&
         incoming().createdByUid == request.auth.uid &&
+        (!('createdBy' in incoming()) || incoming().createdBy == request.auth.uid) &&
         matchesMyThaiRegion(incoming().region) &&
         incoming().status == 'pending_approval' &&
         incoming().createdAt == request.time &&
@@ -652,16 +669,17 @@ service cloud.firestore {
         isValidQuotationRequest(incoming(), quotationId) &&
         incoming().id == existing().id &&
         incoming().createdByUid == existing().createdByUid &&
+        (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy) &&
         incoming().createdByEmail == existing().createdByEmail &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          isSuperAdmin() || (
+          isCentralAdmin() || (
             canWriteRegionData() &&
             matchesMyThaiRegion(existing().region) &&
-            matchesMyThaiRegion(incoming().region) &&
+            incoming().region == existing().region &&
             existing().status in ['pending_approval', 'revision_requested'] &&
             incoming().status == 'pending_approval' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['formData', 'region', 'quotationNumber', 'sequenceNumber', 'status', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['formData', 'quotationNumber', 'sequenceNumber', 'status', 'updatedAt'])
           )
         );
 
@@ -673,10 +691,10 @@ service cloud.firestore {
     // =========================================================================
     match /hospitals/{hospitalId} {
       allow get: if isValidId(hospitalId) && isActiveRbacUser() && (
-        isSuperAdmin() || resource == null || matchesMyThaiRegion(existing().region)
+        isCentralAdmin() || resource == null || matchesMyThaiRegion(existing().region)
       );
       allow list: if isActiveRbacUser() && (
-        isSuperAdmin() || matchesMyThaiRegion(existing().region)
+        isCentralAdmin() || matchesMyThaiRegion(existing().region)
       );
 
       allow create: if isValidId(hospitalId) &&

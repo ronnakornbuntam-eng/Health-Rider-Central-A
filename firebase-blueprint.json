@@ -42,10 +42,15 @@
           "description": "Sales representative phone number synced from registration.",
           "maxLength": 30
         },
+        "department": {
+          "type": "string",
+          "description": "Optional team or department name.",
+          "maxLength": 120
+        },
         "role": {
           "type": "string",
           "description": "Assigned RBAC role.",
-          "enum": ["super_admin", "regional_admin", "regional_user", "viewer"],
+          "enum": ["super_admin", "central_admin", "regional_admin", "regional_user", "viewer"],
           "maxLength": 32
         },
         "region": {
@@ -56,8 +61,8 @@
         },
         "status": {
           "type": "string",
-          "description": "Account activation status controlling login and Firestore access.",
-          "enum": ["active", "inactive"],
+          "description": "Account activation status controlling login and Firestore access (active/approved grant access).",
+          "enum": ["active", "approved", "inactive", "pending", "rejected"],
           "maxLength": 16
         },
         "photoURL": {
@@ -197,6 +202,11 @@
           "maxLength": 30,
           "pattern": "^[a-z0-9._\\-]+$"
         },
+        "department": {
+          "type": "string",
+          "description": "Optional department or team name provided during registration.",
+          "maxLength": 120
+        },
         "requestedRegion": {
           "type": "string",
           "enum": ["central", "north", "isan", "south"],
@@ -209,7 +219,7 @@
         },
         "role": {
           "type": "string",
-          "enum": ["super_admin", "regional_admin", "regional_user", "viewer"],
+          "enum": ["super_admin", "central_admin", "regional_admin", "regional_user", "viewer"],
           "maxLength": 32
         },
         "status": {
@@ -261,6 +271,13 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "quotationId": {
+          "type": "string",
+          "description": "Optional alias matching document id.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "quotationNumber": {
           "type": "string",
           "minLength": 1,
@@ -283,6 +300,13 @@
         },
         "createdByUid": {
           "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "Optional alias for creator UID matching createdByUid.",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"

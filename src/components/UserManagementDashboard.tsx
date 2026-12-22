@@ -25,6 +25,7 @@ import {
   RBAC_REGIONS,
   RBAC_ROLE_LABELS,
   RBAC_REGION_LABELS,
+  isApprovedUserStatus,
 } from '../types/rbac';
 import {
   subscribeRbacUsers,
@@ -113,7 +114,13 @@ export const UserManagementDashboard: React.FC<UserManagementDashboardProps> = (
     return users.filter((u) => {
       if (filterRegion !== 'all' && u.region !== filterRegion) return false;
       if (filterRole !== 'all' && u.role !== filterRole) return false;
-      if (filterStatus !== 'all' && u.status !== filterStatus) return false;
+      if (filterStatus !== 'all') {
+        if (filterStatus === 'approved_group') {
+          if (!isApprovedUserStatus(u.status)) return false;
+        } else if (u.status !== filterStatus) {
+          return false;
+        }
+      }
       if (q) {
         const matchName = u.name.toLowerCase().includes(q);
         const matchEmail = u.email.toLowerCase().includes(q);
@@ -126,8 +133,8 @@ export const UserManagementDashboard: React.FC<UserManagementDashboardProps> = (
 
   const stats = useMemo(() => {
     const total = users.length;
-    const active = users.filter((u) => u.status === 'active').length;
-    const inactive = users.filter((u) => u.status === 'inactive').length;
+    const active = users.filter((u) => isApprovedUserStatus(u.status)).length;
+    const inactive = users.filter((u) => !isApprovedUserStatus(u.status)).length;
     const superAdmins = users.filter((u) => u.role === 'super_admin').length;
     return { total, active, inactive, superAdmins };
   }, [users]);
@@ -217,7 +224,7 @@ export const UserManagementDashboard: React.FC<UserManagementDashboardProps> = (
       onNotify('ไม่สามารถระงับบัญชีของตนเองที่กำลังใช้งานอยู่ได้');
       return;
     }
-    const nextStatus: RbacUserStatus = user.status === 'active' ? 'inactive' : 'active';
+    const nextStatus: RbacUserStatus = isApprovedUserStatus(user.status) ? 'inactive' : 'approved';
     setBusyUid(user.uid);
     try {
       await updateRbacUserProfile(user.uid, {
@@ -373,8 +380,10 @@ export const UserManagementDashboard: React.FC<UserManagementDashboardProps> = (
             className="px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg text-slate-800 focus:outline-sky-600"
           >
             <option value="all">ทุกสถานะ</option>
-            <option value="active">Active (ใช้งานอยู่)</option>
-            <option value="inactive">Inactive (ระงับ)</option>
+            <option value="approved_group">ใช้งานได้ (Approved / Active)</option>
+            <option value="pending">รออนุมัติ (Pending)</option>
+            <option value="rejected">ถูกปฏิเสธ (Rejected)</option>
+            <option value="inactive">ระงับ (Inactive)</option>
           </select>
         </div>
       </div>
@@ -459,15 +468,15 @@ export const UserManagementDashboard: React.FC<UserManagementDashboardProps> = (
                           {regionMeta.shortLabel}
                         </td>
                         <td className="px-4 py-3">
-                          {u.status === 'active' ? (
+                          {isApprovedUserStatus(u.status) ? (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-semibold">
                               <CheckCircle2 className="w-3 h-3" />
-                              <span>Active</span>
+                              <span>{u.status === 'approved' ? 'Approved' : 'Active'}</span>
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-semibold">
                               <AlertOctagon className="w-3 h-3" />
-                              <span>Inactive</span>
+                              <span>{u.status === 'pending' ? 'Pending' : u.status === 'rejected' ? 'Rejected' : 'Inactive'}</span>
                             </span>
                           )}
                         </td>
@@ -504,9 +513,9 @@ export const UserManagementDashboard: React.FC<UserManagementDashboardProps> = (
                               type="button"
                               onClick={() => handleToggleStatus(u)}
                               disabled={isBusy || isSelf}
-                              title={u.status === 'active' ? 'ระงับบัญชี' : 'เปิดใช้งานบัญชี'}
+                              title={isApprovedUserStatus(u.status) ? 'ระงับบัญชี' : 'เปิดใช้งานบัญชี'}
                               className={`p-1.5 rounded-lg cursor-pointer disabled:opacity-30 ${
-                                u.status === 'active'
+                                isApprovedUserStatus(u.status)
                                   ? 'text-slate-500 hover:text-rose-700 hover:bg-rose-50'
                                   : 'text-emerald-600 hover:bg-emerald-50'
                               }`}
@@ -550,12 +559,14 @@ export const UserManagementDashboard: React.FC<UserManagementDashboardProps> = (
                       </div>
                       <span
                         className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
-                          u.status === 'active'
+                          isApprovedUserStatus(u.status)
                             ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                             : 'bg-rose-50 text-rose-700 border-rose-200'
                         }`}
                       >
-                        {u.status === 'active' ? 'Active' : 'Inactive'}
+                        {isApprovedUserStatus(u.status)
+                          ? u.status === 'approved' ? 'Approved' : 'Active'
+                          : u.status === 'pending' ? 'Pending' : u.status === 'rejected' ? 'Rejected' : 'Inactive'}
                       </span>
                     </div>
                     <div className="flex items-center gap-2 flex-wrap">
@@ -581,12 +592,12 @@ export const UserManagementDashboard: React.FC<UserManagementDashboardProps> = (
                             type="button"
                             onClick={() => handleToggleStatus(u)}
                             className={`px-2 py-1 rounded text-[11px] font-semibold ${
-                              u.status === 'active'
+                              isApprovedUserStatus(u.status)
                                 ? 'bg-rose-50 text-rose-700'
                                 : 'bg-emerald-50 text-emerald-700'
                             }`}
                           >
-                            {u.status === 'active' ? 'ระงับ' : 'เปิดใช้'}
+                            {isApprovedUserStatus(u.status) ? 'ระงับ' : 'เปิดใช้'}
                           </button>
                         )}
                       </div>
@@ -717,7 +728,10 @@ export const UserManagementDashboard: React.FC<UserManagementDashboardProps> = (
                     onChange={(e) => setFormStatus(e.target.value as RbacUserStatus)}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white focus:outline-none focus:border-sky-600"
                   >
+                    <option value="approved">Approved (อนุมัติแล้ว)</option>
                     <option value="active">Active (ใช้งานได้)</option>
+                    <option value="pending">Pending (รออนุมัติ)</option>
+                    <option value="rejected">Rejected (ปฏิเสธ)</option>
                     <option value="inactive">Inactive (ระงับ)</option>
                   </select>
                 </div>
@@ -839,7 +853,10 @@ export const UserManagementDashboard: React.FC<UserManagementDashboardProps> = (
                     onChange={(e) => setFormStatus(e.target.value as RbacUserStatus)}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white disabled:bg-slate-50 disabled:text-slate-400 focus:outline-none focus:border-sky-600"
                   >
+                    <option value="approved">Approved (อนุมัติแล้ว)</option>
                     <option value="active">Active (ใช้งานได้)</option>
+                    <option value="pending">Pending (รออนุมัติ)</option>
+                    <option value="rejected">Rejected (ปฏิเสธ)</option>
                     <option value="inactive">Inactive (ระงับ)</option>
                   </select>
                 </div>

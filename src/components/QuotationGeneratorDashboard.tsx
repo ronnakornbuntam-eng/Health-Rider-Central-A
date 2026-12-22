@@ -59,6 +59,7 @@ import {
   submitQuotationToCentral,
   approveQuotationByCentral,
   requestQuotationRevisionByCentral,
+  formatFirestoreErrorThai,
 } from '../firebase';
 
 interface QuotationGeneratorDashboardProps {
@@ -239,6 +240,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState<boolean>(false);
   const [showAdvancedDetails, setShowAdvancedDetails] = useState<boolean>(false);
   const [selectedPresetHospitalId, setSelectedPresetHospitalId] = useState<string>('');
+  const [centralRegionChoice, setCentralRegionChoice] = useState<ThaiRegionName>('ภาคกลาง');
 
   // Close inline hospital autocomplete when clicking outside
   useEffect(() => {
@@ -638,6 +640,14 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
   };
 
   const resolveSubmissionRegion = (): ThaiRegionName => {
+    // Regional users strictly submit under their assigned profile region
+    if (!currentRole.isCentralAdmin) {
+      const roleRegion = currentRole.allowedRegions[0];
+      if (roleRegion && VALID_THAI_REGIONS.includes(roleRegion as ThaiRegionName)) {
+        return roleRegion as ThaiRegionName;
+      }
+      return 'ภาคกลาง';
+    }
     const matchedHosp = hospitals.find(
       (h) =>
         (selectedPresetHospitalId && h.id === selectedPresetHospitalId) ||
@@ -646,11 +656,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
     if (matchedHosp && VALID_THAI_REGIONS.includes(matchedHosp.region as ThaiRegionName)) {
       return matchedHosp.region as ThaiRegionName;
     }
-    const roleRegion = currentRole.allowedRegions[0];
-    if (roleRegion && VALID_THAI_REGIONS.includes(roleRegion as ThaiRegionName)) {
-      return roleRegion as ThaiRegionName;
-    }
-    return 'ภาคกลาง';
+    return centralRegionChoice;
   };
 
   const handleSubmitToCentral = async () => {
@@ -683,7 +689,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
         `ส่งใบเสนอราคา ${docNum} ให้ส่วนกลางกดอนุมัติ (Approve) เรียบร้อยแล้ว`
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'ส่งคำขอให้ส่วนกลางไม่สำเร็จ';
+      const msg = formatFirestoreErrorThai(err);
       onNotify?.(`ส่งคำขอไม่สำเร็จ: ${msg}`);
     } finally {
       setIsSubmittingToCentral(false);
@@ -1219,9 +1225,31 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
         <div className="xl:col-span-5 space-y-4">
           {/* Section 1: ข้อมูลโรงพยาบาล */}
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3.5">
-            <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
-              <Building2 className="w-4 h-4 text-teal-700 shrink-0" />
-              <h3 className="text-sm font-bold text-slate-900">1. ข้อมูลโรงพยาบาล</h3>
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 flex-wrap">
+              <div className="flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-teal-700 shrink-0" />
+                <h3 className="text-sm font-bold text-slate-900">1. ข้อมูลโรงพยาบาล</h3>
+              </div>
+              {currentRole.isCentralAdmin ? (
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  <MapPin className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                  <select
+                    disabled={isFormLockedForUser}
+                    value={centralRegionChoice}
+                    onChange={(e) => setCentralRegionChoice(e.target.value as ThaiRegionName)}
+                    className="px-2 py-1 text-[11px] font-semibold bg-teal-50/70 border border-teal-200 rounded-lg text-teal-900 focus:outline-teal-600 disabled:opacity-60"
+                  >
+                    {VALID_THAI_REGIONS.map((reg) => (
+                      <option key={reg} value={reg}>{reg}</option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-700">
+                  <MapPin className="w-3 h-3 text-teal-700" />
+                  <span>ภูมิภาค: {currentRole.tagline}</span>
+                </span>
+              )}
             </div>
 
             <div ref={hospitalSuggestBoxRef} className="relative">

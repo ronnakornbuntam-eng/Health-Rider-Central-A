@@ -1,10 +1,18 @@
 import type { RoleConfig } from '../data/contractsData';
 
-export type RbacRole = 'super_admin' | 'regional_admin' | 'regional_user' | 'viewer';
+export type RbacRole = 'super_admin' | 'central_admin' | 'regional_admin' | 'regional_user' | 'viewer';
 
 export type RbacRegion = 'central' | 'north' | 'isan' | 'south';
 
-export type RbacUserStatus = 'active' | 'inactive';
+export type RbacUserStatus = 'active' | 'approved' | 'inactive' | 'pending' | 'rejected';
+
+export function isApprovedUserStatus(status?: string | null): boolean {
+  return status === 'active' || status === 'approved';
+}
+
+export function isCentralOrSuperAdmin(role?: RbacRole | null): boolean {
+  return role === 'super_admin' || role === 'central_admin';
+}
 
 export type ThaiRegionName =
   | 'ภาคกลาง'
@@ -20,6 +28,7 @@ export interface RbacUserProfile {
   username?: string;
   email: string;
   phone?: string;
+  department?: string;
   role: RbacRole;
   region: RbacRegion;
   status: RbacUserStatus;
@@ -52,6 +61,7 @@ export interface RegistrationRequestRecord {
   username?: string;
   email: string;
   phone: string;
+  department?: string;
   employeeId: string;
   requestedRegion: RbacRegion;
   approvedRegion: RbacRegion | null;
@@ -64,8 +74,9 @@ export interface RegistrationRequestRecord {
 }
 
 export interface AuthRegistrationGateState {
-  status: RegistrationRequestStatus | 'suspended';
+  status: RegistrationRequestStatus | 'suspended' | 'needs_registration';
   email: string;
+  displayName?: string;
   emailVerified: boolean;
   request?: RegistrationRequestRecord | null;
   message?: string;
@@ -112,6 +123,7 @@ export const REGISTRATION_STATUS_LABELS: Record<
 
 export const RBAC_ROLES: ReadonlyArray<RbacRole> = [
   'super_admin',
+  'central_admin',
   'regional_admin',
   'regional_user',
   'viewer',
@@ -126,21 +138,27 @@ export const RBAC_REGIONS: ReadonlyArray<RbacRegion> = [
 
 export const RBAC_ROLE_LABELS: Record<RbacRole, { label: string; shortLabel: string; description: string; badgeClass: string }> = {
   super_admin: {
-    label: 'Super Admin (ส่วนกลาง)',
+    label: 'Super Admin (ผู้ดูแลระบบสูงสุด)',
     shortLabel: 'Super Admin',
-    description: 'เข้าถึงทุกภูมิภาค จัดการผู้ใช้งาน สัญญา PO และดูประวัติทั้งหมด',
+    description: 'เข้าถึงทุกภูมิภาค จัดการผู้ใช้งาน อนุมัติคำขอสมัคร กำหนด Role/Region และดูประวัติทั้งหมด',
     badgeClass: 'bg-sky-50 text-sky-800 border-sky-200',
+  },
+  central_admin: {
+    label: 'Central Admin (ส่วนกลาง)',
+    shortLabel: 'Central Admin',
+    description: 'สร้าง/ตรวจสอบ/อนุมัติใบเสนอราคา และดูภาพรวม Dashboard ได้ทุกภูมิภาค (ไม่รวมจัดการบัญชีผู้ใช้)',
+    badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
   },
   regional_admin: {
     label: 'Regional Admin (ผู้ดูแลภูมิภาค)',
     shortLabel: 'Regional Admin',
-    description: 'จัดการโรงพยาบาล สัญญา PO และ Export ข้อมูลในภูมิภาคที่รับผิดชอบ',
+    description: 'สร้างใบเสนอราคา จัดการโรงพยาบาล สัญญา PO และ Export ข้อมูลเฉพาะภูมิภาคที่รับผิดชอบ',
     badgeClass: 'bg-indigo-50 text-indigo-800 border-indigo-200',
   },
   regional_user: {
     label: 'Regional User (เจ้าหน้าที่ภูมิภาค)',
     shortLabel: 'Regional User',
-    description: 'เพิ่มและแก้ไขข้อมูลโรงพยาบาล สัญญา และเอกสารในภูมิภาคของตน (ห้ามลบข้อมูลสำคัญ)',
+    description: 'สร้างคำขอใบเสนอราคา เพิ่มและแก้ไขข้อมูลโรงพยาบาลในภูมิภาคของตน (ห้ามลบข้อมูลสำคัญ)',
     badgeClass: 'bg-teal-50 text-teal-800 border-teal-200',
   },
   viewer: {
@@ -163,8 +181,8 @@ export const RBAC_REGION_LABELS: Record<RbacRegion, { label: string; shortLabel:
     thaiRegions: ['ภาคเหนือ'],
   },
   isan: {
-    label: 'ภาคตะวันออกเฉียงเหนือ (Northeastern)',
-    shortLabel: 'ภาคอีสาน',
+    label: 'ภาคตะวันออกเฉียงเหนือ (Northeast)',
+    shortLabel: 'ภาคตะวันออกเฉียงเหนือ',
     thaiRegions: ['ภาคตะวันออกเฉียงเหนือ'],
   },
   south: {
@@ -194,7 +212,7 @@ export function isBootstrappedSuperAdminEmail(email?: string | null): boolean {
 }
 
 export function getThaiRegionsForRbac(role: RbacRole, region: RbacRegion): ThaiRegionName[] {
-  if (role === 'super_admin') {
+  if (role === 'super_admin' || role === 'central_admin') {
     return ALL_THAI_REGIONS;
   }
   return RBAC_REGION_LABELS[region]?.thaiRegions || ['ภาคกลาง'];
@@ -208,16 +226,18 @@ export function thaiRegionToRbacRegion(thaiRegion?: string | null): RbacRegion {
 }
 
 export function getRbacPermissions(role: RbacRole) {
+  const isAllRegions = role === 'super_admin' || role === 'central_admin';
   return {
     isSuperAdmin: role === 'super_admin',
+    isCentralAdmin: role === 'central_admin',
     canManageUsers: role === 'super_admin',
-    canManageHospitals: role === 'super_admin' || role === 'regional_admin' || role === 'regional_user',
+    canManageHospitals: role === 'super_admin' || role === 'central_admin' || role === 'regional_admin' || role === 'regional_user',
     canDeleteCriticalData: role === 'super_admin' || role === 'regional_admin',
     canImportExcel: role === 'super_admin',
-    canExportData: role === 'super_admin' || role === 'regional_admin',
-    canApproveRequests: role === 'super_admin',
-    canViewAllRegions: role === 'super_admin',
-    canViewAllLogs: role === 'super_admin',
+    canExportData: role === 'super_admin' || role === 'central_admin' || role === 'regional_admin',
+    canApproveRequests: isAllRegions,
+    canViewAllRegions: isAllRegions,
+    canViewAllLogs: isAllRegions,
     isReadOnly: role === 'viewer',
   };
 }
@@ -232,7 +252,7 @@ export function buildRoleConfigFromRbac(profile: RbacUserProfile): RoleConfig {
   const allowedRegions = getThaiRegionsForRbac(profile.role, profile.region);
 
   const mappedRoleId =
-    profile.role === 'super_admin'
+    perms.canViewAllRegions
       ? 'admin'
       : profile.region === 'north'
       ? 'am_north_only'
@@ -246,18 +266,30 @@ export function buildRoleConfigFromRbac(profile: RbacUserProfile): RoleConfig {
     id: mappedRoleId,
     name: perms.isSuperAdmin
       ? 'ส่วนกลาง (Super Admin)'
+      : perms.isCentralAdmin
+      ? 'ส่วนกลาง (Central Admin)'
       : `${roleMeta.shortLabel} · ${regionMeta.shortLabel}`,
     badge: perms.isSuperAdmin
       ? 'Super Admin · ทุกภูมิภาค'
+      : perms.isCentralAdmin
+      ? 'Central Admin · ทุกภูมิภาค'
       : `${roleMeta.shortLabel} · ${regionMeta.shortLabel}`,
-    tagline: perms.isSuperAdmin ? 'ทุกภูมิภาค' : regionMeta.shortLabel,
+    tagline: perms.canViewAllRegions ? 'ทุกภูมิภาค' : regionMeta.shortLabel,
     description: roleMeta.description,
-    tier: perms.isSuperAdmin ? 'TIER 1' : profile.role === 'regional_admin' ? 'TIER 2' : profile.role === 'regional_user' ? 'TIER 3' : 'READ ONLY',
-    isCentralAdmin: perms.isSuperAdmin,
+    tier: perms.isSuperAdmin
+      ? 'TIER 1'
+      : perms.isCentralAdmin
+      ? 'TIER 1'
+      : profile.role === 'regional_admin'
+      ? 'TIER 2'
+      : profile.role === 'regional_user'
+      ? 'TIER 3'
+      : 'READ ONLY',
+    isCentralAdmin: perms.canViewAllRegions,
     allowedRegions,
-    regionScope: perms.isSuperAdmin ? 'all' : allowedRegions[0],
+    regionScope: perms.canViewAllRegions ? 'all' : allowedRegions[0],
     amName: profile.name || profile.email.split('@')[0],
-    canEditRestrictedFields: perms.isSuperAdmin,
+    canEditRestrictedFields: perms.canViewAllRegions,
     canExport: perms.canExportData,
     canImport: perms.canImportExcel,
     canApproveBudget: perms.canApproveRequests,
