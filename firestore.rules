@@ -375,7 +375,7 @@ service cloud.firestore {
         data.contractDuration is string && data.contractDuration.size() <= 60 &&
         data.daysUntilExpiry is number &&
         data.contractStatus is string && data.contractStatus.size() <= 60 &&
-        (!('serviceUsageStatus' in data) || (data.serviceUsageStatus is string && data.serviceUsageStatus.size() <= 20 && data.serviceUsageStatus in ['active', 'cancelled'])) &&
+        (!('serviceUsageStatus' in data) || (data.serviceUsageStatus is string && data.serviceUsageStatus.size() <= 20 && data.serviceUsageStatus in ['active', 'non_active', 'cancelled'])) &&
         (!('cancelledDate' in data) || (data.cancelledDate is string && data.cancelledDate.size() <= 40)) &&
         (!('cancelledReason' in data) || (data.cancelledReason is string && data.cancelledReason.size() <= 300)) &&
         data.province is string && data.province.size() <= 80 &&
@@ -649,41 +649,47 @@ service cloud.firestore {
 
       allow create: if isValidId(hospitalId) &&
         isActiveRbacUser() &&
-        canWriteRegionData() &&
         isValidHospitalRecord(incoming(), hospitalId) &&
-        incoming().ownerUid == request.auth.uid &&
-        matchesMyThaiRegion(incoming().region) &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time && (
+          isSuperAdmin() || (
+            canWriteRegionData() &&
+            incoming().ownerUid == request.auth.uid &&
+            matchesMyThaiRegion(incoming().region)
+          )
+        );
 
       allow update: if isValidId(hospitalId) &&
         isActiveRbacUser() &&
-        canWriteRegionData() &&
-        matchesMyThaiRegion(existing().region) &&
-        matchesMyThaiRegion(incoming().region) &&
         isValidHospitalRecord(incoming(), hospitalId) &&
-        incoming().id == existing().id &&
-        incoming().ownerUid == existing().ownerUid &&
-        incoming().ownerEmail == existing().ownerEmail &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'hcode', 'cusCode', 'contractNumber', 'name', 'hospitalType', 'healthDistrict',
-          'contractCategory', 'contractBillingType', 'fiscalYear', 'procurementDocKind',
-          'hasPendingChanges', 'pendingChangeId',
-          'contractStartDate', 'contractExpiryDate', 'contractDuration', 'daysUntilExpiry',
-          'contractStatus', 'serviceUsageStatus', 'cancelledDate', 'cancelledReason',
-          'province', 'region', 'address',
-          'hospitalPhone', 'hospitalDirector', 'hospitalCoordinator',
-          'totalBudget', 'spentBudget', 'remainingBudget', 'spentPercent',
-          'poAmount', 'dailyBurnRate', 'estimatedRunoutDays',
-          'amName', 'amPhone', 'amEmail',
-          'statusRisk', 'legalStatus', 'stampDutyStatus', 'stampPaymentEvidence',
-          'monthlyTransactions', 'lastUpdated',
-          'alertType', 'alertDescription', 'systemRecommendation',
-          'documents', 'attachedFiles', 'hasBankGuarantee', 'bankGuarantee',
-          'monthlyBillings', 'auditLogs', 'updatedAt'
-        ]);
+        incoming().updatedAt == request.time && (
+          isSuperAdmin() || (
+            canWriteRegionData() &&
+            matchesMyThaiRegion(existing().region) &&
+            matchesMyThaiRegion(incoming().region) &&
+            incoming().id == existing().id &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().ownerEmail == existing().ownerEmail &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'hcode', 'cusCode', 'contractNumber', 'name', 'hospitalType', 'healthDistrict',
+              'contractCategory', 'contractBillingType', 'fiscalYear', 'procurementDocKind',
+              'hasPendingChanges', 'pendingChangeId',
+              'contractStartDate', 'contractExpiryDate', 'contractDuration', 'daysUntilExpiry',
+              'contractStatus', 'serviceUsageStatus', 'cancelledDate', 'cancelledReason',
+              'province', 'region', 'address',
+              'hospitalPhone', 'hospitalDirector', 'hospitalCoordinator',
+              'totalBudget', 'spentBudget', 'remainingBudget', 'spentPercent',
+              'poAmount', 'dailyBurnRate', 'estimatedRunoutDays',
+              'amName', 'amPhone', 'amEmail',
+              'statusRisk', 'legalStatus', 'stampDutyStatus', 'stampPaymentEvidence',
+              'monthlyTransactions', 'lastUpdated',
+              'alertType', 'alertDescription', 'systemRecommendation',
+              'documents', 'attachedFiles', 'hasBankGuarantee', 'bankGuarantee',
+              'monthlyBillings', 'auditLogs', 'updatedAt'
+            ])
+          )
+        );
 
       allow delete: if isValidId(hospitalId) &&
         isActiveRbacUser() &&

@@ -1918,7 +1918,11 @@ function sanitizeHospitalPayload(
   }
   if (typeof hospital.hasPendingChanges === 'boolean') base.hasPendingChanges = hospital.hasPendingChanges;
   if (hospital.pendingChangeId) base.pendingChangeId = safeStr(hospital.pendingChangeId, 128);
-  if (hospital.serviceUsageStatus === 'active' || hospital.serviceUsageStatus === 'cancelled') {
+  if (
+    hospital.serviceUsageStatus === 'active' ||
+    hospital.serviceUsageStatus === 'non_active' ||
+    hospital.serviceUsageStatus === 'cancelled'
+  ) {
     base.serviceUsageStatus = hospital.serviceUsageStatus;
   }
   if (hospital.cancelledDate) base.cancelledDate = safeStr(hospital.cancelledDate, 40);
@@ -2094,6 +2098,13 @@ export async function saveHospitalsBatchToFirestore(
   }
   if (hospitalsList.length === 0) return 0;
 
+  // Ensure auth token claims are fresh before committing batch writes
+  try {
+    await fbUser.getIdToken();
+  } catch {
+    // proceed with current token if offline check fails transiently
+  }
+
   const dedupedMap = new Map<string, HospitalContract>();
   hospitalsList.forEach((hosp, idx) => {
     const docId = sanitizeHospitalDocId(hosp.id, idx);
@@ -2101,24 +2112,45 @@ export async function saveHospitalsBatchToFirestore(
   });
   const dedupedItems = Array.from(dedupedMap.values());
 
-  const CHUNK_SIZE = 100;
+  const CHUNK_SIZE = 50;
+  const currentEmail = normalizeEmail(fbUser.email);
+  const validIdRegex = /^[a-zA-Z0-9_-]{1,128}$/;
+
   for (let i = 0; i < dedupedItems.length; i += CHUNK_SIZE) {
     const chunk = dedupedItems.slice(i, i + CHUNK_SIZE);
     const existingSnaps = await Promise.all(
-      chunk.map((hosp) =>
-        getDoc(doc(db, 'hospitals', hosp.id)).catch(() => null)
-      )
+      chunk.map(async (hosp) => {
+        const ref = doc(db, 'hospitals', hosp.id);
+        try {
+          return await getDoc(ref);
+        } catch (firstErr) {
+          // Retry once for transient network hiccups; for Super Admin allow clean overwrite fallback if doc unreadable
+          try {
+            return await getDoc(ref);
+          } catch {
+            if (profile.role === 'super_admin') {
+              return null;
+            }
+            throw firstErr;
+          }
+        }
+      })
     );
     const batch = writeBatch(db);
     chunk.forEach((hosp, idx) => {
       const docRef = doc(db, 'hospitals', hosp.id);
       const snap = existingSnaps[idx];
       const existingData = snap && snap.exists() ? snap.data() : null;
-      const ownerUid = existingData?.ownerUid ? String(existingData.ownerUid) : fbUser.uid;
-      const ownerEmail = existingData?.ownerEmail
-        ? String(existingData.ownerEmail)
-        : normalizeEmail(fbUser.email);
-      const createdAtValue = existingData?.createdAt ?? serverTimestamp();
+      const rawExistingUid = existingData?.ownerUid ? String(existingData.ownerUid) : '';
+      const rawExistingEmail = existingData?.ownerEmail
+        ? normalizeEmail(String(existingData.ownerEmail))
+        : '';
+      const ownerUid = validIdRegex.test(rawExistingUid) ? rawExistingUid : fbUser.uid;
+      const ownerEmail = isValidEmailFormat(rawExistingEmail) ? rawExistingEmail : currentEmail;
+      const createdAtValue =
+        existingData?.createdAt instanceof Timestamp
+          ? existingData.createdAt
+          : serverTimestamp();
       batch.set(
         docRef,
         sanitizeHospitalPayload(hosp, hosp.id, ownerUid, ownerEmail, createdAtValue)

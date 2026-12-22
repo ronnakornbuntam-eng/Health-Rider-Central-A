@@ -411,7 +411,7 @@
         "contractStatus": { "type": "string", "maxLength": 60 },
         "serviceUsageStatus": {
           "type": "string",
-          "enum": ["active", "cancelled"],
+          "enum": ["active", "non_active", "cancelled"],
           "maxLength": 20
         },
         "cancelledDate": { "type": "string", "maxLength": 40 },
