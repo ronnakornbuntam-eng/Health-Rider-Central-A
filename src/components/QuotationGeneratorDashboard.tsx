@@ -27,6 +27,8 @@ import {
   Stamp,
   Crosshair,
   Upload,
+  Search,
+  MapPin,
 } from 'lucide-react';
 import { HospitalContract, RoleConfig } from '../data/contractsData';
 import { RbacUserProfile } from '../types/rbac';
@@ -140,8 +142,8 @@ function parseAgencyValue(raw: string): { mode: 'director' | 'other'; namePart: 
   return { mode: 'other', namePart: trimmed };
 }
 
-function formatDirectorAgency(hospitalOrSuffix: string): string {
-  const cleaned = hospitalOrSuffix
+function extractHospitalShortName(hospitalOrSuffix: string): string {
+  return hospitalOrSuffix
     .trim()
     .replace(/^ผู้อำนวยการ\s*โรงพยาบาล\s*/, '')
     .replace(/^ผู้อำนวยการ\s*รพ\.?\s*/, '')
@@ -149,7 +151,35 @@ function formatDirectorAgency(hospitalOrSuffix: string): string {
     .replace(/^โรงพยาบาล\s*/, '')
     .replace(/^รพ\.?\s*/, '')
     .trim();
+}
+
+function formatDirectorAgency(hospitalOrSuffix: string): string {
+  const cleaned = extractHospitalShortName(hospitalOrSuffix);
   return cleaned ? `${DIRECTOR_PREFIX}${cleaned}` : '';
+}
+
+function normalizeHospitalQuery(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/^(โรงพยาบาล|รพ\.?|hospital)\s*/i, '')
+    .replace(/[\s.\-_]/g, '');
+}
+
+function formatHospitalAddressFromRecord(hosp: HospitalContract): string {
+  const fullAddr = cleanValOrEmpty(hosp.address?.fullAddress);
+  if (fullAddr) return fullAddr;
+  const sub = cleanValOrEmpty(hosp.address?.subdistrict);
+  const dist = cleanValOrEmpty(hosp.address?.district);
+  const prov = cleanValOrEmpty(hosp.province) || cleanValOrEmpty(hosp.address?.province);
+  const postal = cleanValOrEmpty(hosp.address?.postalCode);
+  return [
+    sub ? `ตำบล${sub.replace(/^ต\./, '')}` : '',
+    dist ? `อำเภอ${dist.replace(/^อ\./, '')}` : '',
+    prov ? `จังหวัด${prov.replace(/^จ\./, '')}` : '',
+    postal,
+  ]
+    .filter(Boolean)
+    .join(' ');
 }
 
 export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardProps> = ({
@@ -198,6 +228,9 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
   }));
   const [agencyMode, setAgencyMode] = useState<'director' | 'other'>('director');
   const [directorSuffix, setDirectorSuffix] = useState<string>('');
+  const [hasManualDirectorOverride, setHasManualDirectorOverride] = useState<boolean>(false);
+  const [isHospitalSuggestOpen, setIsHospitalSuggestOpen] = useState<boolean>(false);
+  const hospitalSuggestBoxRef = useRef<HTMLDivElement | null>(null);
   const [unitMode, setUnitMode] = useState<'transaction' | 'other'>('transaction');
   const [centralPreparerName, setCentralPreparerName] = useState<string>(DEFAULT_CENTRAL_PREPARER);
   const [centralApproverName, setCentralApproverName] = useState<string>(DEFAULT_CENTRAL_APPROVER);
@@ -207,6 +240,20 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
   const [showAdvancedDetails, setShowAdvancedDetails] = useState<boolean>(false);
   const [selectedPresetHospitalId, setSelectedPresetHospitalId] = useState<string>('');
   const [hospitalQuickSearch, setHospitalQuickSearch] = useState<string>('');
+
+  // Close inline hospital autocomplete when clicking outside
+  useEffect(() => {
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (
+        hospitalSuggestBoxRef.current &&
+        !hospitalSuggestBoxRef.current.contains(event.target as Node)
+      ) {
+        setIsHospitalSuggestOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
 
   // Action loading states
   const [isSubmittingToCentral, setIsSubmittingToCentral] = useState<boolean>(false);
@@ -362,21 +409,62 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
     }
   }, [activeRecordId, nextAutoSeq.quotationNumber]);
 
+  const allowedHospitals = useMemo(
+    () =>
+      hospitals.filter(
+        (h) => currentRole.isCentralAdmin || currentRole.allowedRegions.includes(h.region)
+      ),
+    [hospitals, currentRole]
+  );
+
   const visibleHospitals = useMemo(() => {
-    const allowed = hospitals.filter(
-      (h) => currentRole.isCentralAdmin || currentRole.allowedRegions.includes(h.region)
-    );
     const q = hospitalQuickSearch.trim().toLowerCase();
-    if (!q) return allowed.slice(0, 60);
-    return allowed
+    const qNorm = normalizeHospitalQuery(hospitalQuickSearch);
+    if (!q) return allowedHospitals.slice(0, 60);
+    return allowedHospitals
       .filter(
         (h) =>
           h.name.toLowerCase().includes(q) ||
+          (qNorm && normalizeHospitalQuery(h.name).includes(qNorm)) ||
           h.hcode.includes(q) ||
           h.province.toLowerCase().includes(q)
       )
       .slice(0, 60);
-  }, [hospitals, currentRole, hospitalQuickSearch]);
+  }, [allowedHospitals, hospitalQuickSearch]);
+
+  // Inline autocomplete suggestions directly under Section 1 "ชื่อโรงพยาบาล"
+  const inlineHospitalSuggestions = useMemo(() => {
+    const raw = formData.hospitalName.trim();
+    if (!raw) return allowedHospitals.slice(0, 8);
+    const qLower = raw.toLowerCase();
+    const qNorm = normalizeHospitalQuery(raw);
+
+    const scored: Array<{ hosp: HospitalContract; score: number }> = [];
+    for (const h of allowedHospitals) {
+      const nameLower = h.name.toLowerCase();
+      const nameNorm = normalizeHospitalQuery(h.name);
+      const provLower = (h.province || '').toLowerCase();
+      const distLower = (h.address?.district || '').toLowerCase();
+      const subLower = (h.address?.subdistrict || '').toLowerCase();
+      const hcode = (h.hcode || '').toLowerCase();
+
+      let score = 0;
+      if (qNorm && nameNorm === qNorm) score = 100;
+      else if (qNorm && nameNorm.startsWith(qNorm)) score = 80;
+      else if (nameLower.startsWith(qLower)) score = 75;
+      else if (qNorm && nameNorm.includes(qNorm)) score = 60;
+      else if (nameLower.includes(qLower)) score = 55;
+      else if (hcode && hcode !== '-' && hcode.includes(qLower)) score = 50;
+      else if (provLower.includes(qLower) || distLower.includes(qLower) || subLower.includes(qLower)) score = 35;
+
+      if (score > 0) {
+        scored.push({ hosp: h, score });
+      }
+    }
+
+    scored.sort((a, b) => b.score - a.score || a.hosp.name.localeCompare(b.hosp.name, 'th'));
+    return scored.slice(0, 10).map((x) => x.hosp);
+  }, [allowedHospitals, formData.hospitalName]);
 
   const filteredQueueRecords = useMemo(() => {
     const currentUid = getCurrentAuthorizedUser()?.uid;
@@ -406,29 +494,19 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
       onNotify?.('ใบเสนอราคานี้อนุมัติแล้ว กรุณากด "+ สร้างใบเสนอราคาใหม่" เพื่อดึงข้อมูลโรงพยาบาลใหม่');
       return;
     }
-    const fullAddr = (hosp.address.fullAddress || '').trim();
-    const addrParts = fullAddr
-      ? [fullAddr]
-      : [
-          hosp.address.subdistrict ? `ตำบล${hosp.address.subdistrict.replace(/^ต\./, '')}` : '',
-          hosp.address.district ? `อำเภอ${hosp.address.district.replace(/^อ\./, '')}` : '',
-          hosp.province ? `จังหวัด${hosp.province.replace(/^จ\./, '')}` : '',
-          hosp.address.postalCode || '',
-        ].filter(Boolean);
-
+    const resolvedAddress = formatHospitalAddressFromRecord(hosp);
+    const cleanedSuffix = extractHospitalShortName(hosp.name);
     const autoDirectorAgency = formatDirectorAgency(hosp.name);
-    const cleanedSuffix = hosp.name
-      .trim()
-      .replace(/^โรงพยาบาล\s*/, '')
-      .replace(/^รพ\.?\s*/, '')
-      .trim();
+
     setAgencyMode('director');
     setDirectorSuffix(cleanedSuffix);
+    setHasManualDirectorOverride(false);
+    setIsHospitalSuggestOpen(false);
 
     setFormData((prev) => ({
       ...prev,
       hospitalName: hosp.name,
-      hospitalAddress: addrParts.join(' '),
+      hospitalAddress: resolvedAddress,
       agencyName: autoDirectorAgency || `${DIRECTOR_PREFIX}${hosp.name.trim()}`,
       budgetLimit: '',
       contractTypeText: LOCKED_CONTRACT_TYPE_TEXT,
@@ -437,7 +515,11 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
       amEmail: cleanValOrEmpty(hosp.amEmail) || prev.amEmail || defaultAmEmail,
     }));
     setSelectedPresetHospitalId(hosp.id);
-    onNotify?.(`ดึงข้อมูล ${hosp.name} เข้าสู่แบบฟอร์มแล้ว`);
+    onNotify?.(
+      resolvedAddress
+        ? `ดึงข้อมูลและที่อยู่ ${hosp.name} เข้าสู่แบบฟอร์มแล้ว`
+        : `ดึงข้อมูล ${hosp.name} แล้ว (ไม่พบที่อยู่ในระบบ กรุณากรอกเพิ่มเติม)`
+    );
   };
 
   useEffect(() => {
@@ -463,6 +545,8 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
     setActiveRecordId(rec.id);
     setFormData(normalizedData);
     syncModesFromFormData(normalizedData);
+    setHasManualDirectorOverride(false);
+    setIsHospitalSuggestOpen(false);
     setCentralPreparerName(rec.centralPreparerName || DEFAULT_CENTRAL_PREPARER);
     setCentralApproverName(rec.centralApproverName || DEFAULT_CENTRAL_APPROVER);
     setCentralReviewNote(rec.reviewNote || '');
@@ -484,6 +568,8 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
     });
     setAgencyMode('director');
     setDirectorSuffix('');
+    setHasManualDirectorOverride(false);
+    setIsHospitalSuggestOpen(false);
     setUnitMode('transaction');
     setCentralPreparerName(DEFAULT_CENTRAL_PREPARER);
     setCentralApproverName(DEFAULT_CENTRAL_APPROVER);
@@ -774,6 +860,8 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
     });
     setAgencyMode('director');
     setDirectorSuffix('');
+    setHasManualDirectorOverride(false);
+    setIsHospitalSuggestOpen(false);
     setUnitMode('transaction');
     setSelectedPresetHospitalId('');
     setHasAttemptedSubmit(false);
@@ -799,6 +887,8 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
     });
     setAgencyMode('director');
     setDirectorSuffix('');
+    setHasManualDirectorOverride(false);
+    setIsHospitalSuggestOpen(false);
     setUnitMode('transaction');
     setSelectedPresetHospitalId('');
     setHasAttemptedSubmit(false);
@@ -1188,7 +1278,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
               <h3 className="text-sm font-bold text-slate-900">1. ข้อมูลโรงพยาบาล</h3>
             </div>
 
-            <div>
+            <div ref={hospitalSuggestBoxRef} className="relative">
               <div className="flex items-center justify-between mb-1">
                 <label className="text-xs font-semibold text-slate-700">
                   ชื่อโรงพยาบาล <span className="text-rose-600">*</span>
@@ -1197,18 +1287,151 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
                   {formData.hospitalName.length}/120
                 </span>
               </div>
-              <input
-                type="text"
-                disabled={isFormLockedForUser}
-                value={formData.hospitalName}
-                onChange={(e) => updateField('hospitalName', e.target.value)}
-                placeholder="เช่น โรงพยาบาลเขาวง"
-                className={`w-full px-3 py-2 text-xs rounded-lg border focus:outline-teal-600 transition-colors disabled:opacity-70 ${
-                  showError('hospitalName')
-                    ? 'border-rose-400 bg-rose-50/40'
-                    : 'border-slate-300 bg-slate-50 focus:bg-white'
-                }`}
-              />
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  autoComplete="off"
+                  disabled={isFormLockedForUser}
+                  value={formData.hospitalName}
+                  onFocus={() => {
+                    if (!isFormLockedForUser) setIsHospitalSuggestOpen(true);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') setIsHospitalSuggestOpen(false);
+                  }}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (isFormLockedForUser) return;
+                    setIsHospitalSuggestOpen(true);
+                    setSelectedPresetHospitalId('');
+                    if (agencyMode === 'director' && !hasManualDirectorOverride) {
+                      const autoSuffix = extractHospitalShortName(val);
+                      setDirectorSuffix(autoSuffix);
+                      setFormData((prev) => ({
+                        ...prev,
+                        hospitalName: val,
+                        agencyName: formatDirectorAgency(val),
+                      }));
+                    } else {
+                      setFormData((prev) => ({ ...prev, hospitalName: val }));
+                    }
+                  }}
+                  placeholder="พิมพ์ชื่อโรงพยาบาลบางส่วนเพื่อค้นหา เช่น เขาวง, ขลุง, รพ.สต...."
+                  className={`w-full pl-8 pr-8 py-2 text-xs rounded-lg border focus:outline-teal-600 transition-colors disabled:opacity-70 ${
+                    showError('hospitalName')
+                      ? 'border-rose-400 bg-rose-50/40'
+                      : 'border-slate-300 bg-slate-50 focus:bg-white'
+                  }`}
+                />
+                {!isFormLockedForUser && formData.hospitalName && (
+                  <button
+                    type="button"
+                    title="ล้างชื่อโรงพยาบาล"
+                    onClick={() => {
+                      setFormData((prev) => ({
+                        ...prev,
+                        hospitalName: '',
+                        ...(agencyMode === 'director' && !hasManualDirectorOverride
+                          ? { agencyName: '' }
+                          : {}),
+                      }));
+                      if (agencyMode === 'director' && !hasManualDirectorOverride) {
+                        setDirectorSuffix('');
+                      }
+                      setSelectedPresetHospitalId('');
+                      setIsHospitalSuggestOpen(true);
+                    }}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {/* Inline Autocomplete Suggestions Dropdown */}
+              {!isFormLockedForUser && isHospitalSuggestOpen && inlineHospitalSuggestions.length > 0 && (
+                <div className="absolute left-0 right-0 z-30 mt-1 max-h-64 overflow-y-auto rounded-xl border border-teal-200 bg-white shadow-lg divide-y divide-slate-100">
+                  <div className="px-3 py-1.5 bg-teal-50/70 text-[10px] font-semibold text-teal-800 flex items-center justify-between">
+                    <span>เลือกโรงพยาบาลใกล้เคียงเพื่อดึงที่อยู่อัตโนมัติ ({inlineHospitalSuggestions.length} รายการ)</span>
+                    <button
+                      type="button"
+                      onClick={() => setIsHospitalSuggestOpen(false)}
+                      className="text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      ปิด
+                    </button>
+                  </div>
+                  {inlineHospitalSuggestions.map((h) => {
+                    const addrPreview = formatHospitalAddressFromRecord(h);
+                    return (
+                      <button
+                        key={h.id}
+                        type="button"
+                        onMouseDown={(e) => {
+                          // Prevent blur before click selection
+                          e.preventDefault();
+                        }}
+                        onClick={() => applyHospitalToForm(h)}
+                        className="w-full text-left px-3 py-2 hover:bg-teal-50 transition-colors flex flex-col gap-0.5 cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-slate-900 truncate">
+                            {h.name}
+                          </span>
+                          <span className="text-[10px] font-medium text-teal-700 bg-teal-50 border border-teal-200 px-1.5 py-0.5 rounded shrink-0">
+                            {cleanValOrEmpty(h.province) || h.region}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1 text-[11px] text-slate-500 truncate">
+                          <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
+                          <span className="truncate">
+                            {addrPreview || 'ยังไม่มีข้อมูลที่อยู่ในระบบ'}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {!isFormLockedForUser &&
+                isHospitalSuggestOpen &&
+                formData.hospitalName.trim() !== '' &&
+                inlineHospitalSuggestions.length === 0 && (
+                  <div className="absolute left-0 right-0 z-30 mt-1 rounded-xl border border-slate-200 bg-white shadow-md px-3 py-2.5 text-[11px] text-slate-500">
+                    ไม่พบโรงพยาบาลที่ใกล้เคียงกับ &ldquo;{formData.hospitalName.trim()}&rdquo; ในระบบ — สามารถพิมพ์ชื่อและที่อยู่เองได้ทันที
+                  </div>
+                )}
+
+              {/* Live Auto-Synced Director Preview inside Section 1 */}
+              {agencyMode === 'director' && (
+                <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-teal-50/70 border border-teal-100 flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-teal-900 truncate">
+                    <span className="font-semibold">เรียน (อัตโนมัติ):</span>{' '}
+                    {formData.agencyName ? (
+                      <span className="font-bold">{formData.agencyName}</span>
+                    ) : (
+                      <span className="text-slate-500">กรอกชื่อโรงพยาบาลด้านบน ระบบจะเติมให้ทันที</span>
+                    )}
+                  </span>
+                  {hasManualDirectorOverride && formData.hospitalName.trim() && (
+                    <button
+                      type="button"
+                      disabled={isFormLockedForUser}
+                      onClick={() => {
+                        setHasManualDirectorOverride(false);
+                        setDirectorSuffix(extractHospitalShortName(formData.hospitalName));
+                        updateField('agencyName', formatDirectorAgency(formData.hospitalName));
+                      }}
+                      className="text-[10px] font-semibold text-teal-700 hover:underline shrink-0 cursor-pointer"
+                    >
+                      ซิงค์ตามชื่อ รพ.
+                    </button>
+                  )}
+                </div>
+              )}
+
               {showError('hospitalName') && (
                 <p className="text-[11px] text-rose-600 mt-1">{showError('hospitalName')}</p>
               )}
@@ -1332,13 +1555,10 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
                     disabled={isFormLockedForUser}
                     onClick={() => {
                       setAgencyMode('director');
-                      const fallbackSuffix =
-                        directorSuffix ||
-                        formData.hospitalName
-                          .trim()
-                          .replace(/^โรงพยาบาล\s*/, '')
-                          .replace(/^รพ\.?\s*/, '')
-                          .trim();
+                      setHasManualDirectorOverride(false);
+                      const fallbackSuffix = extractHospitalShortName(
+                        formData.hospitalName || directorSuffix
+                      );
                       setDirectorSuffix(fallbackSuffix);
                       updateField('agencyName', formatDirectorAgency(fallbackSuffix));
                     }}
@@ -1371,28 +1591,39 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
               </div>
 
               {agencyMode === 'director' ? (
-                <div
-                  className={`flex items-stretch rounded-lg border overflow-hidden ${
-                    showError('agencyName')
-                      ? 'border-rose-400 bg-rose-50/40'
-                      : 'border-slate-300 bg-slate-50 focus-within:bg-white focus-within:border-teal-600'
-                  }`}
-                >
-                  <span className="px-2.5 py-2 text-xs font-semibold text-teal-900 bg-teal-50 border-r border-slate-200 flex items-center shrink-0">
-                    {DIRECTOR_PREFIX}
-                  </span>
-                  <input
-                    type="text"
-                    disabled={isFormLockedForUser}
-                    value={directorSuffix}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setDirectorSuffix(val);
-                      updateField('agencyName', formatDirectorAgency(val));
-                    }}
-                    placeholder="ระบุชื่อโรงพยาบาล เช่น เขาวง"
-                    className="w-full px-3 py-2 text-xs bg-transparent focus:outline-none disabled:opacity-70"
-                  />
+                <div className="space-y-1">
+                  <div
+                    className={`flex items-stretch rounded-lg border overflow-hidden ${
+                      showError('agencyName')
+                        ? 'border-rose-400 bg-rose-50/40'
+                        : 'border-slate-300 bg-slate-50 focus-within:bg-white focus-within:border-teal-600'
+                    }`}
+                  >
+                    <span className="px-2.5 py-2 text-xs font-semibold text-teal-900 bg-teal-50 border-r border-slate-200 flex items-center shrink-0">
+                      {DIRECTOR_PREFIX}
+                    </span>
+                    <input
+                      type="text"
+                      disabled={isFormLockedForUser}
+                      value={directorSuffix}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setDirectorSuffix(val);
+                        setHasManualDirectorOverride(
+                          extractHospitalShortName(val) !==
+                            extractHospitalShortName(formData.hospitalName)
+                        );
+                        updateField('agencyName', formatDirectorAgency(val));
+                      }}
+                      placeholder="เติมอัตโนมัติจากชื่อโรงพยาบาลในข้อ 1"
+                      className="w-full px-3 py-2 text-xs bg-transparent focus:outline-none disabled:opacity-70"
+                    />
+                  </div>
+                  {!hasManualDirectorOverride && formData.hospitalName.trim() && (
+                    <p className="text-[10px] text-teal-700">
+                      เติมอัตโนมัติจากชื่อโรงพยาบาลด้านบน (แก้ไขเพิ่มเติมได้)
+                    </p>
+                  )}
                 </div>
               ) : (
                 <input

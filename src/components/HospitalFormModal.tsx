@@ -153,6 +153,9 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
   // Coordinator & AM
   const [hospitalPhone, setHospitalPhone] = useState<string>(cleanVal(hospital?.hospitalPhone));
   const [hospitalDirector, setHospitalDirector] = useState<string>(cleanVal(hospital?.hospitalDirector));
+  const [hasManualDirectorOverride, setHasManualDirectorOverride] = useState<boolean>(
+    Boolean(cleanVal(hospital?.hospitalDirector))
+  );
   const [hospitalCoordinator, setHospitalCoordinator] = useState<string>(cleanVal(hospital?.hospitalCoordinator));
   const [amName, setAmName] = useState<string>(
     cleanVal(hospital?.amName) || cleanVal(userProfile?.name) || currentRole.amName || 'ผู้ดูแลส่วนกลาง'
@@ -548,10 +551,26 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
                   type="text"
                   required
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setName(val);
+                    if (!hasManualDirectorOverride) {
+                      const shortName = val
+                        .trim()
+                        .replace(/^โรงพยาบาล\s*/, '')
+                        .replace(/^รพ\.?\s*/, '')
+                        .trim();
+                      setHospitalDirector(shortName ? `ผู้อำนวยการโรงพยาบาล${shortName}` : '');
+                    }
+                  }}
                   placeholder="เช่น โรงพยาบาลขลุง หรือ รพ.น้ำยืน"
                   className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md focus:outline-teal-600 focus:bg-white"
                 />
+                {!hasManualDirectorOverride && hospitalDirector && (
+                  <p className="text-[11px] text-teal-700 mt-1">
+                    เติมอัตโนมัติในช่องผู้อำนวยการ: <span className="font-semibold">{hospitalDirector}</span>
+                  </p>
+                )}
               </div>
 
               {/* H-Code (Controlled by Central) */}
@@ -1248,8 +1267,11 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
                 <input
                   type="text"
                   value={hospitalDirector}
-                  onChange={(e) => setHospitalDirector(e.target.value)}
-                  placeholder="เช่น นพ. ผู้อำนวยการโรงพยาบาล"
+                  onChange={(e) => {
+                    setHospitalDirector(e.target.value);
+                    setHasManualDirectorOverride(e.target.value.trim().length > 0);
+                  }}
+                  placeholder="เติมอัตโนมัติจากชื่อโรงพยาบาล เช่น ผู้อำนวยการโรงพยาบาลขลุง"
                   className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md focus:outline-teal-600 focus:bg-white"
                 />
               </div>
