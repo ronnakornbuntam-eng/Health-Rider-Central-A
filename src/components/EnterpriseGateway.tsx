@@ -686,9 +686,24 @@ export const EnterpriseGateway: React.FC<EnterpriseGatewayProps> = ({
       )}
 
       {authError && (
-        <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start gap-2">
-          <AlertOctagon className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-          <span className="leading-relaxed">{authError}</span>
+        <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 space-y-2">
+          <div className="flex items-start gap-2">
+            <AlertOctagon className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <span className="leading-relaxed">{authError}</span>
+          </div>
+          {authError.includes('Email/Password') && authError.includes('Firebase Console') && (
+            <div className="ml-6 p-2.5 rounded-lg bg-white/80 border border-rose-200/80 text-[11px] text-slate-700 space-y-1">
+              <div className="font-bold text-slate-900">วิธีเปิดใช้งานสำหรับผู้ดูแลระบบ:</div>
+              <ol className="list-decimal list-inside space-y-0.5">
+                <li>เปิด Firebase Console → เลือกโปรเจกต์ <strong className="font-mono">sonic-benefit-x4cnq</strong></li>
+                <li>ไปที่เมนู <strong>Authentication → Sign-in method</strong></li>
+                <li>กดเลือก <strong>Email/Password</strong> → เปิด <strong>Enable</strong> → กด <strong>Save</strong></li>
+              </ol>
+              <div className="text-[10px] text-slate-500 pt-0.5">
+                * ระหว่างรอเปิดใช้งาน ผู้ดูแลที่ผูกบัญชี Google ไว้แล้วสามารถกด “เข้าสู่ระบบด้วย Google” ด้านล่างได้
+              </div>
+            </div>
+          )}
         </div>
       )}
 

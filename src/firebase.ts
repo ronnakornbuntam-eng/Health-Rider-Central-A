@@ -60,8 +60,8 @@ const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
-// Enable persistent auth session across browser reloads
-void setPersistence(auth, browserLocalPersistence).catch((err) => {
+// Enable persistent auth session across browser reloads and await before auth actions
+const authPersistenceReady = setPersistence(auth, browserLocalPersistence).catch((err) => {
   console.warn('Could not configure Firebase auth persistence:', err);
 });
 
@@ -315,30 +315,39 @@ export function formatAuthErrorThai(error: unknown): string {
 
   switch (code) {
     case 'auth/invalid-credential':
+    case 'auth/invalid-login-credentials':
     case 'auth/wrong-password':
     case 'auth/user-not-found':
       return 'อีเมลหรือรหัสผ่านไม่ถูกต้อง กรุณาตรวจสอบอีกครั้ง';
     case 'auth/invalid-email':
-      return 'รูปแบบอีเมลไม่ถูกต้อง';
+    case 'auth/missing-email':
+      return 'รูปแบบอีเมลไม่ถูกต้อง กรุณาตรวจสอบอีกครั้ง';
+    case 'auth/missing-password':
+      return 'กรุณากรอกรหัสผ่าน';
     case 'auth/too-many-requests':
-      return 'พยายามเข้าสู่ระบบหลายครั้งเกินไป กรุณารอสักครู่แล้วลองใหม่';
+      return 'พยายามดำเนินการหลายครั้งเกินไป กรุณารอสักครู่แล้วลองใหม่';
     case 'auth/user-disabled':
       return 'บัญชีนี้ถูกระงับการใช้งานจากระบบ กรุณาติดต่อผู้ดูแลระบบส่วนกลาง';
     case 'auth/operation-not-allowed':
-      return 'ยังไม่ได้เปิดใช้งานวิธีเข้าสู่ระบบด้วย Email/Password ใน Firebase Console (Authentication → Sign-in method)';
+    case 'auth/admin-restricted-operation':
+      return `ยังไม่ได้เปิดใช้งานวิธีเข้าสู่ระบบด้วย Email/Password ใน Firebase Console (โปรเจกต์: ${firebaseConfig.projectId} → Authentication → Sign-in method → Email/Password → Enable)`;
     case 'auth/email-already-in-use':
-      return 'อีเมลนี้มีบัญชีอยู่ใน Firebase Authentication แล้ว';
+      return 'อีเมลนี้มีบัญชีอยู่แล้ว กรุณาเข้าสู่ระบบเพื่อตรวจสอบสถานะหรือกด "ลืมรหัสผ่าน"';
     case 'auth/weak-password':
-      return 'รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร';
+    case 'auth/password-does-not-meet-requirements':
+      return 'รหัสผ่านไม่ตรงตามข้อกำหนด (ต้องมีความยาวอย่างน้อย 8 ตัวอักษร และมีตัวอักษรภาษาอังกฤษอย่างน้อย 3 ตัว)';
     case 'auth/popup-closed-by-user':
       return 'ยกเลิกการเข้าสู่ระบบด้วย Google';
     case 'auth/popup-blocked':
       return 'เบราว์เซอร์บล็อกหน้าต่างเข้าสู่ระบบ กรุณาอนุญาต Pop-up แล้วลองอีกครั้ง';
     case 'auth/network-request-failed':
-      return 'ไม่สามารถเชื่อมต่อเครือข่ายได้ กรุณาตรวจสอบอินเทอร์เน็ต';
+      return 'ไม่สามารถเชื่อมต่ออินเทอร์เน็ตได้ กรุณาตรวจสอบการเชื่อมต่อแล้วลองใหม่อีกครั้ง';
     case 'auth/unauthorized-domain':
-      return 'โดเมนนี้ยังไม่ได้รับอนุญาตใน Firebase Console (Authentication → Settings → Authorized domains)';
+      return `โดเมนนี้ยังไม่ได้รับอนุญาตใน Firebase Console (โปรเจกต์: ${firebaseConfig.projectId} → Authentication → Settings → Authorized domains)`;
     default:
+      if (msg.includes('PASSWORD_LOGIN_DISABLED')) {
+        return `ยังไม่ได้เปิดใช้งานวิธีเข้าสู่ระบบด้วย Email/Password ใน Firebase Console (โปรเจกต์: ${firebaseConfig.projectId} → Authentication → Sign-in method → Email/Password → Enable)`;
+      }
       if (msg.includes('ระงับ') || msg.includes('ไม่พบสิทธิ์') || msg.includes('Missing or insufficient')) {
         return msg;
       }
@@ -597,6 +606,7 @@ export async function signInWithEmailPassword(
 
   let credential;
   try {
+    await authPersistenceReady;
     credential = await signInWithEmailAndPassword(auth, email, password);
   } catch (err) {
     throw new Error(formatAuthErrorThai(err));
@@ -622,6 +632,7 @@ export async function signInWithGoogleAccount(): Promise<AuthResolveResult> {
   provider.setCustomParameters({ prompt: 'select_account' });
   let credential;
   try {
+    await authPersistenceReady;
     credential = await signInWithPopup(auth, provider);
   } catch (err) {
     throw new Error(formatAuthErrorThai(err));
@@ -669,6 +680,7 @@ export async function registerFirstTimeAccount(params: {
 
   let credential;
   try {
+    await authPersistenceReady;
     credential = await createUserWithEmailAndPassword(auth, email, params.password);
   } catch (err) {
     const code =
@@ -676,7 +688,7 @@ export async function registerFirstTimeAccount(params: {
         ? String((err as { code?: string }).code || '')
         : '';
     if (code === 'auth/email-already-in-use') {
-      throw new Error('อีเมลนี้ถูกสมัครใช้งานแล้ว กรุณาเข้าสู่ระบบเพื่อตรวจสอบสถานะหรือกด "ลืมรหัสผ่าน"');
+      throw new Error('อีเมลนี้มีบัญชีอยู่แล้ว กรุณาเข้าสู่ระบบเพื่อตรวจสอบสถานะหรือกด "ลืมรหัสผ่าน"');
     }
     throw new Error(formatAuthErrorThai(err));
   }
@@ -734,6 +746,8 @@ export async function registerFirstTimeAccount(params: {
       request: createdRecord,
     };
   } catch (err) {
+    await signOut(auth).catch(() => {});
+    cachedRbacProfile = null;
     handleFirestoreError(err, OperationType.CREATE, `registration_requests/${newUid}`);
   } finally {
     registrationInProgressUid = null;
