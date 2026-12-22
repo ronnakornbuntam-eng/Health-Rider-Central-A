@@ -19,7 +19,11 @@ import {
 import { 
   HospitalContract, 
   RoleConfig,
-  formatTableHospitalName
+  formatTableHospitalName,
+  isHospitalActiveOnSystem,
+  hasHospitalPo,
+  hasHospitalMemo,
+  hasHospitalContractNo,
 } from '../data/contractsData';
 import { ViewType } from './Sidebar';
 
@@ -140,12 +144,9 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
         if (kind !== selectedDocKind) return false;
       }
       if (selectedServiceStatus !== 'all') {
-        const isCancelled =
-          h.serviceUsageStatus === 'cancelled' ||
-          h.contractStatus === 'ยกเลิกบริการ' ||
-          h.contractStatus === 'สิ้นสุดสัญญา';
-        if (selectedServiceStatus === 'cancelled' && !isCancelled) return false;
-        if (selectedServiceStatus === 'active' && isCancelled) return false;
+        const isActiveSystem = isHospitalActiveOnSystem(h);
+        if (selectedServiceStatus === 'cancelled' && isActiveSystem) return false;
+        if (selectedServiceStatus === 'active' && !isActiveSystem) return false;
       }
       if (selectedAm !== 'all' && h.amName !== selectedAm) return false;
       if (selectedType !== 'all' && h.hospitalType !== selectedType) return false;
@@ -224,11 +225,15 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
     let cancelledBudgetSum = 0;
     const cancelReasonMap = new Map<string, number>();
 
+    let activeByPoCount = 0;
+    let activeByMemoCount = 0;
+    let activeByContractCount = 0;
+
     filteredHospitals.forEach((h) => {
-      const isCancelled =
-        h.serviceUsageStatus === 'cancelled' ||
-        h.contractStatus === 'ยกเลิกบริการ' ||
-        h.contractStatus === 'สิ้นสุดสัญญา';
+      const isActiveSystem = isHospitalActiveOnSystem(h);
+      const hasPo = hasHospitalPo(h);
+      const hasMemo = hasHospitalMemo(h);
+      const hasContractNo = hasHospitalContractNo(h);
 
       const validBills = (h.monthlyBillings || []).filter(
         (b) =>
@@ -252,13 +257,21 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
             : billedAmt
           : h.totalBudget;
 
-      if (isCancelled) {
+      if (!isActiveSystem) {
         cancelledServiceCount += 1;
         cancelledBudgetSum += contractVal;
-        const r = h.cancelledReason || 'ไม่ต่อสัญญาหลังครบกำหนด';
+        const r =
+          h.contractStatus === 'ยกเลิกบริการ'
+            ? h.cancelledReason || 'ยกเลิกบริการ'
+            : 'ยังไม่ขึ้นระบบ (ไม่มี PO / บันทึก / สัญญา)';
         cancelReasonMap.set(r, (cancelReasonMap.get(r) || 0) + 1);
       } else {
         activeServiceCount += 1;
+        activeContractCount += 1;
+        if (hasPo) activeByPoCount += 1;
+        if (hasMemo) activeByMemoCount += 1;
+        if (hasContractNo) activeByContractCount += 1;
+
         if (h.contractStatus === 'รอตรวจสอบ' || h.contractStatus === 'ร่างสัญญา') {
           activePendingCount += 1;
         } else if (h.contractStatus === 'ใกล้หมดอายุ' || h.daysUntilExpiry <= 60) {
@@ -280,21 +293,19 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
       else if (kind === 'memo') kindMemoCount += 1;
       else kindContractCount += 1;
 
-      poCount += 1;
-      poAmountSum += h.poAmount > 0 ? h.poAmount : h.documents.po.amount;
-      if (h.documents.po.status === 'ออกใบสั่งซื้อแล้ว') poIssuedCount += 1;
-      else if (h.documents.po.status === 'เบิกจ่ายตามงวด') poInstallmentCount += 1;
-      else poPendingCount += 1;
+      if (hasPo) {
+        poCount += 1;
+        poAmountSum += h.poAmount > 0 ? h.poAmount : h.documents.po.amount;
+        if (h.documents.po.status === 'ออกใบสั่งซื้อแล้ว') poIssuedCount += 1;
+        else if (h.documents.po.status === 'เบิกจ่ายตามงวด') poInstallmentCount += 1;
+        else poPendingCount += 1;
+      }
 
-      if (h.documents.memo) {
+      if (hasMemo && h.documents.memo) {
         memoCount += 1;
         memoAmountSum += h.documents.memo.amount;
         if (h.documents.memo.status === 'อนุมัติแล้ว') memoApprovedCount += 1;
         else memoPendingCount += 1;
-      }
-
-      if (h.contractStatus.includes('มีผลบังคับใช้') || h.contractStatus.includes('ใกล้หมดอายุ')) {
-        activeContractCount += 1;
       }
       if (h.daysUntilExpiry <= 60) {
         expiring60Count += 1;
@@ -486,22 +497,21 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
     );
 
     const cancelReasons = Array.from(cancelReasonMap.entries()).sort((a, b) => b[1] - a[1]);
-    const reasonPalette = ['#dc2626', '#f59e0b', '#0284c7', '#6366f1', '#64748b'];
+
     const svcDonut = makeSmallDonut(
       svcWidgetMode === 'status'
         ? [
-            { label: 'ใช้งานปกติ (Active)', value: activeHealthyCount, color: '#10b981', filterKey: 'active' },
-            { label: 'ใกล้หมดอายุ', value: activeExpiringCount, color: '#f59e0b', filterKey: 'active' },
-            { label: 'รอตรวจสอบ', value: activePendingCount, color: '#0284c7', filterKey: 'active' },
-            { label: 'ยกเลิกบริการ', value: cancelledServiceCount, color: '#ef4444', filterKey: 'cancelled' },
+            { label: 'Active (ขึ้นระบบ — ปกติ)', value: activeHealthyCount, color: '#10b981', filterKey: 'active' },
+            { label: 'Active (ขึ้นระบบ — ใกล้หมดอายุ)', value: activeExpiringCount, color: '#f59e0b', filterKey: 'active' },
+            { label: 'Active (ขึ้นระบบ — รอตรวจสอบ)', value: activePendingCount, color: '#0284c7', filterKey: 'active' },
+            { label: 'Non-Active (ยังไม่ขึ้นระบบ)', value: cancelledServiceCount, color: '#ef4444', filterKey: 'cancelled' },
           ]
-        : cancelReasons.length > 0
-        ? cancelReasons.map(([label, value], i) => ({
-            label,
-            value,
-            color: reasonPalette[i % reasonPalette.length],
-          }))
-        : [{ label: 'ไม่มีรายการยกเลิก', value: 0, color: '#cbd5e1' }]
+        : [
+            { label: 'มีใบสั่งจ้าง (PO)', value: activeByPoCount, color: '#0f766e', filterKey: 'active' },
+            { label: 'มีบันทึกข้อความ (Memo)', value: activeByMemoCount, color: '#0284c7', filterKey: 'active' },
+            { label: 'มีเลขที่สัญญา', value: activeByContractCount, color: '#10b981', filterKey: 'active' },
+            { label: 'Non-Active (ไม่มีเอกสาร)', value: cancelledServiceCount, color: '#ef4444', filterKey: 'cancelled' },
+          ]
     );
 
     return {
@@ -651,7 +661,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
 
           <div>
             <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-              สถานะให้บริการ รพ.
+              สถานะขึ้นระบบ (Active / Non-Active)
             </label>
             <select
               value={selectedServiceStatus}
@@ -661,9 +671,9 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
               }}
               className="w-full bg-slate-50 hover:bg-slate-100 border border-slate-300 text-slate-800 rounded-md px-2.5 py-1.5 focus:outline-teal-600 focus:bg-white transition-colors"
             >
-              <option value="all">ทั้งหมด (ใช้งาน &amp; ยกเลิก)</option>
-              <option value="active">ใช้งานอยู่ (Active)</option>
-              <option value="cancelled">ยกเลิกบริการ / สิ้นสุด</option>
+              <option value="all">ทั้งหมด (ขึ้นระบบ &amp; ยังไม่ขึ้นระบบ)</option>
+              <option value="active">Active (ขึ้นระบบแล้ว)</option>
+              <option value="cancelled">Non-Active (ยังไม่ขึ้นระบบ)</option>
             </select>
           </div>
 
@@ -772,10 +782,10 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
           </p>
         </div>
 
-        {/* 2. สัญญา ACTIVE */}
+        {/* 2. Active (ขึ้นระบบ) */}
         <div className="bg-gradient-to-b from-sky-50/45 to-white p-3 rounded-lg border border-slate-200 border-t-2 border-t-sky-600 shadow-2xs hover:border-sky-300 transition-all">
           <div className="flex items-center justify-between text-slate-600 text-xs mb-1">
-            <span className="font-semibold text-[11px] text-sky-900">สัญญา ACTIVE</span>
+            <span className="font-semibold text-[11px] text-sky-900">Active (ขึ้นระบบ)</span>
             <span className="w-6 h-6 rounded-md bg-sky-100/80 text-sky-700 flex items-center justify-center shrink-0">
               <ShieldCheck className="w-3.5 h-3.5" />
             </span>
@@ -784,7 +794,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
             {dashboardStats.activeContractCount.toLocaleString()}
           </div>
           <p className="text-[11px] text-sky-700 font-medium mt-1 tabular-nums">
-            วงเงิน {(dashboardStats.totalBudget / 1_000_000).toFixed(1)}M บาท
+            Non-Active {dashboardStats.cancelledServiceCount.toLocaleString()} แห่ง · {(dashboardStats.totalBudget / 1_000_000).toFixed(1)}M
           </p>
         </div>
 
@@ -1727,7 +1737,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
             </div>
           </div>
 
-          {/* (C) Right (6 cols): Dashboard จำนวน รพ. ที่ใช้งาน & ยกเลิกบริการ */}
+          {/* (C) Right (6 cols): Dashboard สถานะขึ้นระบบ (Active vs Non-Active) */}
           <div className="lg:col-span-6 bg-white p-4 rounded-lg border border-emerald-200/80 border-t-2 border-t-emerald-600 shadow-2xs flex flex-col justify-between space-y-4">
             <div className="flex items-center justify-between gap-2 flex-wrap pb-3 border-b border-emerald-100/80">
               <div className="flex items-center gap-2.5">
@@ -1735,7 +1745,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                   <Building2 className="w-4 h-4" />
                 </span>
                 <h2 className="text-sm font-bold text-emerald-950">
-                  แดชบอร์ดจำนวน รพ. ที่ใช้งาน &amp; ยกเลิกบริการ
+                  สถานะขึ้นระบบ รพ. (Active vs Non-Active)
                 </h2>
               </div>
 
@@ -1752,7 +1762,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  ใช้งาน vs ยกเลิก
+                  ขึ้นระบบ vs ยังไม่ขึ้น
                 </button>
                 <button
                   type="button"
@@ -1766,7 +1776,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  สาเหตุยกเลิก
+                  เอกสารอ้างอิง
                 </button>
               </div>
             </div>
@@ -1784,15 +1794,14 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                     : 'border-slate-200 hover:bg-slate-50'
                 }`}
               >
-                <span className="text-[11px] text-slate-500">รพ. ที่ใช้งานอยู่ (Active)</span>
+                <span className="text-[11px] text-slate-500">Active (ขึ้นระบบแล้ว)</span>
                 <div className="text-lg font-bold text-emerald-700 font-mono tabular-nums mt-0.5">
                   {dashboardStats.activeServiceCount.toLocaleString()} แห่ง
                 </div>
                 <span className="text-[11px] font-mono text-slate-600 tabular-nums">
-                  อัตราคงอยู่{' '}
-                  {dashboardStats.totalCount > 0
+                  มี PO/บันทึก/สัญญา ({dashboardStats.totalCount > 0
                     ? `${((dashboardStats.activeServiceCount / dashboardStats.totalCount) * 100).toFixed(1)}%`
-                    : '0%'}
+                    : '0%'})
                 </span>
               </button>
 
@@ -1810,12 +1819,14 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                     : 'border-slate-200 hover:bg-slate-50'
                 }`}
               >
-                <span className="text-[11px] text-slate-500">ยกเลิกบริการ / สิ้นสุดสัญญา</span>
+                <span className="text-[11px] text-slate-500">Non-Active (ยังไม่ขึ้นระบบ)</span>
                 <div className="text-lg font-bold text-rose-600 font-mono tabular-nums mt-0.5">
                   {dashboardStats.cancelledServiceCount.toLocaleString()} แห่ง
                 </div>
                 <span className="text-[11px] font-mono text-rose-600 tabular-nums">
-                  มูลค่า {(dashboardStats.cancelledBudgetSum / 1_000_000).toFixed(1)}M บาท
+                  ไม่มี PO/บันทึก/สัญญา ({dashboardStats.totalCount > 0
+                    ? `${((dashboardStats.cancelledServiceCount / dashboardStats.totalCount) * 100).toFixed(1)}%`
+                    : '0%'})
                 </span>
               </button>
             </div>
@@ -1857,12 +1868,12 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                       ? dashboardStats.svcDonut.arcs[hoveredSvcSlice]?.label
                       : svcWidgetMode === 'status'
                       ? 'รพ. รวม'
-                      : 'ยกเลิก'}
+                      : 'อ้างอิง'}
                   </span>
                   <span className="text-base font-bold text-slate-900 font-mono tabular-nums">
                     {hoveredSvcSlice !== null
                       ? dashboardStats.svcDonut.arcs[hoveredSvcSlice]?.value.toLocaleString()
-                      : dashboardStats.svcDonut.total.toLocaleString()}
+                      : dashboardStats.totalCount.toLocaleString()}
                   </span>
                 </div>
               </div>
@@ -1899,14 +1910,14 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
             </div>
 
             <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
-              <span>คลิกการ์ดหรือกราฟเพื่อกรองเฉพาะ รพ. ใช้งาน/ยกเลิก</span>
+              <span>คลิกการ์ดเพื่อกรอง Active / Non-Active</span>
               {onOpenAnalyticsTab && (
                 <button
                   type="button"
                   onClick={() => onOpenAnalyticsTab('service_status')}
                   className="text-emerald-700 hover:text-emerald-900 font-semibold flex items-center gap-0.5"
                 >
-                  <span>ดูรายชื่อ รพ. ใช้งาน &amp; ยกเลิก</span>
+                  <span>ดูรายชื่อ Active &amp; Non-Active</span>
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
               )}

@@ -25,14 +25,20 @@ import {
   Clock,
   Undo2,
   Stamp,
+  Crosshair,
+  Upload,
 } from 'lucide-react';
 import { HospitalContract, RoleConfig } from '../data/contractsData';
 import {
   QuotationFormData,
-  DEFAULT_QUOTATION_DATA,
   EMPTY_QUOTATION_DATA,
   DEFAULT_CENTRAL_PREPARER,
   DEFAULT_CENTRAL_APPROVER,
+  A4_PAGE_SIZE,
+  QUOTATION_OVERLAY_FIELD_LIST,
+  OverlayFieldKey,
+  OverlayFieldOffsets,
+  getOverlayFieldA4Position,
   computeQuotationPricing,
   validateQuotationData,
   formatThaiCurrency,
@@ -42,7 +48,7 @@ import {
   renderPdfBytesToCanvas,
 } from '../utils/quotationPdf';
 import {
-  auth,
+  getCurrentAuthorizedUser,
   ThaiRegionName,
   QuotationFirestoreRecord,
   subscribeQuotations,
@@ -132,7 +138,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending_approval' | 'approved' | 'revision_requested'>('all');
 
   const [formData, setFormData] = useState<QuotationFormData>(() => ({
-    ...DEFAULT_QUOTATION_DATA,
+    ...EMPTY_QUOTATION_DATA,
     quotationNumber: initialAuto.quotationNumber,
     issueDate: getTodayThaiFormattedDate(),
   }));
@@ -150,7 +156,8 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
   const [isApproving, setIsApproving] = useState<boolean>(false);
   const [isReturningRevision, setIsReturningRevision] = useState<boolean>(false);
 
-  // PDF Preview state
+  // PDF Overlay configuration & preview state
+  const OVERLAY_OFFSETS_KEY = 'healthrider_qt_overlay_offsets_v1';
   const [zoom, setZoom] = useState<number>(0.85);
   const [isRenderingPreview, setIsRenderingPreview] = useState<boolean>(true);
   const [isDownloading, setIsDownloading] = useState<boolean>(false);
@@ -158,18 +165,43 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
   const [isModalPreviewOpen, setIsModalPreviewOpen] = useState<boolean>(false);
   const [latestPdfBytes, setLatestPdfBytes] = useState<Uint8Array | null>(null);
 
+  const [showOverlayPanel, setShowOverlayPanel] = useState<boolean>(false);
+  const [showFieldGuides, setShowFieldGuides] = useState<boolean>(false);
+  const [maskTemplateSampleText, setMaskTemplateSampleText] = useState<boolean>(true);
+  const [customTemplateName, setCustomTemplateName] = useState<string | null>(null);
+  const [customTemplateBytes, setCustomTemplateBytes] = useState<ArrayBuffer | null>(null);
+  const [selectedOverlayField, setSelectedOverlayField] = useState<OverlayFieldKey>('hospitalName');
+  const [fieldOffsets, setFieldOffsets] = useState<OverlayFieldOffsets>(() => {
+    try {
+      const saved = localStorage.getItem(OVERLAY_OFFSETS_KEY);
+      if (saved) return JSON.parse(saved) as OverlayFieldOffsets;
+    } catch {
+      // ignore invalid localStorage data
+    }
+    return {};
+  });
+
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const modalCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewContainerRef = useRef<HTMLDivElement | null>(null);
+  const templateFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(OVERLAY_OFFSETS_KEY, JSON.stringify(fieldOffsets));
+    } catch {
+      // ignore quota errors
+    }
+  }, [fieldOffsets]);
 
   const records = externalQuotations ?? internalRecords;
   const recordsLoading = externalQuotations !== undefined ? Boolean(externalLoading) : internalLoading;
   const recordsError = externalQuotations !== undefined ? (externalError ?? null) : internalError;
 
-  // Subscribe to Firestore Quotation Approval Queue only if parent did not supply shared quotations
+  // Subscribe to local Quotation Approval Queue only if parent did not supply shared quotations
   useEffect(() => {
     if (externalQuotations !== undefined) return;
-    const uid = auth.currentUser?.uid;
+    const uid = getCurrentAuthorizedUser()?.uid;
     if (!uid) {
       setInternalLoading(false);
       return;
@@ -252,10 +284,10 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
   }, [hospitals, currentRole, hospitalQuickSearch]);
 
   const filteredQueueRecords = useMemo(() => {
+    const currentUid = getCurrentAuthorizedUser()?.uid;
     return records.filter((rec) => {
       if (!currentRole.isCentralAdmin && !currentRole.allowedRegions.includes(rec.region)) {
-        // Users can still see their own submissions (already filtered by Firestore), or region match
-        if (rec.createdByUid !== auth.currentUser?.uid) return false;
+        if (rec.createdByUid !== currentUid) return false;
       }
       if (statusFilter !== 'all' && rec.status !== statusFilter) return false;
       return true;
@@ -328,7 +360,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
   const handleStartNewQuotation = () => {
     setActiveRecordId(null);
     setFormData({
-      ...DEFAULT_QUOTATION_DATA,
+      ...EMPTY_QUOTATION_DATA,
       quotationNumber: nextAutoSeq.quotationNumber,
       issueDate: getTodayThaiFormattedDate(),
     });
@@ -343,7 +375,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
   const pricing = useMemo(() => computeQuotationPricing(formData), [formData]);
   const validation = useMemo(() => validateQuotationData(formData), [formData]);
 
-  // Real-time debounced PDF generation & canvas rendering from original PDF template
+  // Real-time debounced PDF Overlay generation & canvas rendering onto A4
   useEffect(() => {
     let cancelled = false;
     const timer = setTimeout(async () => {
@@ -354,6 +386,10 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
           isApproved,
           centralPreparerName,
           centralApproverName,
+          customTemplateBytes,
+          maskTemplateSampleText,
+          fieldOffsets,
+          showFieldGuides,
         });
         if (cancelled) return;
         setLatestPdfBytes(bytes);
@@ -366,7 +402,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
       } catch (err) {
         if (!cancelled) {
           setPreviewError(
-            err instanceof Error ? err.message : 'ไม่สามารถสร้างตัวอย่าง PDF ได้'
+            err instanceof Error ? err.message : 'ไม่สามารถสร้างตัวอย่าง PDF Overlay ได้'
           );
         }
       } finally {
@@ -378,7 +414,17 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [formData, zoom, isApproved, centralPreparerName, centralApproverName]);
+  }, [
+    formData,
+    zoom,
+    isApproved,
+    centralPreparerName,
+    centralApproverName,
+    customTemplateBytes,
+    maskTemplateSampleText,
+    fieldOffsets,
+    showFieldGuides,
+  ]);
 
   // Render full-page modal canvas when modal preview opens
   useEffect(() => {
@@ -483,7 +529,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
     } catch (err) {
       const raw = err instanceof Error ? err.message : String(err);
       if (raw.includes('permission-denied') || raw.includes('Missing or insufficient permissions')) {
-        onNotify?.('บัญชี Gmail นี้ยังไม่มีสิทธิ์ Central Admin ในฐานข้อมูล Firestore');
+        onNotify?.('บัญชีอีเมลนี้ยังไม่มีสิทธิ์ Central Admin ในระบบ');
       } else {
         onNotify?.(`อนุมัติไม่สำเร็จ: ${raw}`);
       }
@@ -523,6 +569,10 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
         isApproved,
         centralPreparerName,
         centralApproverName,
+        customTemplateBytes,
+        maskTemplateSampleText,
+        fieldOffsets,
+        showFieldGuides: false,
       });
       setLatestPdfBytes(bytes);
       setIsModalPreviewOpen(true);
@@ -552,6 +602,10 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
         isApproved: true,
         centralPreparerName,
         centralApproverName,
+        customTemplateBytes,
+        maskTemplateSampleText,
+        fieldOffsets,
+        showFieldGuides: false, // Never draw debug guides on final downloaded PDF
       });
       setLatestPdfBytes(bytes);
 
@@ -584,7 +638,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
       ? activeRecord.quotationNumber
       : nextAutoSeq.quotationNumber;
     setFormData({
-      ...DEFAULT_QUOTATION_DATA,
+      ...EMPTY_QUOTATION_DATA,
       quotationNumber: preservedDocNo,
       issueDate: getTodayThaiFormattedDate(),
     });
@@ -622,6 +676,57 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
 
   const showError = (field: keyof QuotationFormData) =>
     hasAttemptedSubmit || formData[field] !== '' ? validation.errors[field] : undefined;
+
+  const handleUploadCustomTemplate = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
+      onNotify?.('กรุณาเลือกไฟล์ต้นฉบับนามสกุล .pdf เท่านั้น');
+      return;
+    }
+    try {
+      const buf = await file.arrayBuffer();
+      setCustomTemplateBytes(buf);
+      setCustomTemplateName(file.name);
+      onNotify?.(`เปลี่ยนพื้นหลัง PDF ต้นฉบับเป็น "${file.name}" แล้ว (คงขนาด A4)`);
+    } catch {
+      onNotify?.('ไม่สามารถอ่านไฟล์ PDF ที่อัปโหลดได้');
+    } finally {
+      if (templateFileInputRef.current) templateFileInputRef.current.value = '';
+    }
+  };
+
+  const handleNudgeField = (key: OverlayFieldKey, dxDelta: number, dyDelta: number) => {
+    setFieldOffsets((prev) => {
+      const curr = prev[key] || { dx: 0, dy: 0 };
+      const nextDx = Math.round((curr.dx + dxDelta) * 10) / 10;
+      const nextDy = Math.round((curr.dy + dyDelta) * 10) / 10;
+      return {
+        ...prev,
+        [key]: { dx: nextDx, dy: nextDy },
+      };
+    });
+  };
+
+  const handleResetFieldOffsets = (onlySelected?: boolean) => {
+    if (onlySelected) {
+      setFieldOffsets((prev) => {
+        const next = { ...prev };
+        delete next[selectedOverlayField];
+        return next;
+      });
+      onNotify?.('คืนค่าพิกัด X/Y ของช่องที่เลือกเป็นค่าเริ่มต้นแล้ว');
+    } else {
+      setFieldOffsets({});
+      onNotify?.('คืนค่าพิกัด X/Y ทุกช่องเป็นค่าเริ่มต้นแล้ว');
+    }
+  };
+
+  const hasCustomOffsets = Object.values(fieldOffsets).some(
+    (off) => off && (off.dx !== 0 || off.dy !== 0)
+  );
+  const selectedFieldPos = getOverlayFieldA4Position(selectedOverlayField, fieldOffsets);
+  const selectedFieldOffset = fieldOffsets[selectedOverlayField] || { dx: 0, dy: 0 };
 
   const errorCount = Object.keys(validation.errors).length;
 
@@ -1576,13 +1681,13 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
             <div className="px-4 py-2.5 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2 min-w-0">
                 <span className="text-xs font-bold text-slate-800 whitespace-nowrap">
-                  ตัวอย่างเอกสาร (Real-Time PDF Preview)
+                  ตัวอย่าง PDF Overlay (A4)
                 </span>
                 <span className="text-xs text-slate-400" aria-hidden="true">·</span>
                 {isApproved ? (
                   <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 whitespace-nowrap">
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>ส่วนกลางอนุมัติแล้ว · พร้อมดาวน์โหลด</span>
+                    <span>อนุมัติแล้ว · พร้อมดาวน์โหลด</span>
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 whitespace-nowrap">
@@ -1592,7 +1697,20 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setShowOverlayPanel((prev) => !prev)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                    showOverlayPanel || showFieldGuides
+                      ? 'bg-teal-50 border-teal-600 text-teal-800'
+                      : 'bg-white border-slate-200 hover:bg-slate-100 text-slate-700'
+                  }`}
+                  title="ตั้งค่า PDF Overlay และพิกัด X/Y"
+                >
+                  <Crosshair className="w-3.5 h-3.5" />
+                  <span>พิกัด X/Y</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => stepZoom('out')}
@@ -1631,6 +1749,147 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
                 </button>
               </div>
             </div>
+
+            {/* Collapsible PDF Overlay Config & X/Y Coordinate Calibration Panel */}
+            {showOverlayPanel && (
+              <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] text-slate-600">
+                    พื้นหลัง:{' '}
+                    <strong className="text-slate-900">
+                      {customTemplateName || 'PDF ต้นฉบับ Health Rider (ไม่แก้โครงสร้าง)'}
+                    </strong>{' '}
+                    · กระดาษ <strong className="font-mono text-slate-800">A4 ({A4_PAGE_SIZE.widthMm}×{A4_PAGE_SIZE.heightMm} มม.)</strong> · ฟอนต์ฝัง{' '}
+                    <strong className="text-slate-800">Sarabun (ไทย/อังกฤษ/ตัวเลข)</strong>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      ref={templateFileInputRef}
+                      type="file"
+                      accept="application/pdf,.pdf"
+                      className="hidden"
+                      onChange={handleUploadCustomTemplate}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => templateFileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                    >
+                      <Upload className="w-3 h-3" />
+                      <span>เปลี่ยน PDF พื้นหลัง</span>
+                    </button>
+                    {customTemplateBytes && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomTemplateBytes(null);
+                          setCustomTemplateName(null);
+                          setMaskTemplateSampleText(true);
+                          onNotify?.('คืนค่าพื้นหลังเป็น PDF ต้นฉบับเริ่มต้นแล้ว');
+                        }}
+                        className="px-2 py-1 rounded-md border border-slate-300 bg-white hover:bg-rose-50 hover:text-rose-700 text-slate-600 text-[11px] font-medium cursor-pointer"
+                      >
+                        ใช้ไฟล์เดิม
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4 pt-1 border-t border-slate-200/70">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={showFieldGuides}
+                      onChange={(e) => setShowFieldGuides(e.target.checked)}
+                      className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                    />
+                    <span>แสดงกรอบพิกัด X/Y บนตัวอย่าง (ไม่แสดงในไฟล์ที่ดาวน์โหลด)</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={maskTemplateSampleText}
+                      onChange={(e) => setMaskTemplateSampleText(e.target.checked)}
+                      className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                    />
+                    <span>ปิดทับข้อความตัวอย่างเดิม (ปิดเมื่อใช้ไฟล์แบบฟอร์มเปล่า)</span>
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/70">
+                  <select
+                    value={selectedOverlayField}
+                    onChange={(e) => setSelectedOverlayField(e.target.value as OverlayFieldKey)}
+                    className="px-2.5 py-1.5 text-[11px] bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-teal-600"
+                  >
+                    {QUOTATION_OVERLAY_FIELD_LIST.map((f) => {
+                      const pos = getOverlayFieldA4Position(f.key, fieldOffsets);
+                      return (
+                        <option key={f.key} value={f.key}>
+                          {f.label} (X:{pos.xPt} Y:{pos.yPt} pt)
+                        </option>
+                      );
+                    })}
+                  </select>
+
+                  <span className="text-[11px] font-mono text-slate-600 bg-white border border-slate-200 rounded px-2 py-1 tabular-nums">
+                    A4: X {selectedFieldPos.xPt} pt ({selectedFieldPos.xMm} มม.) · Y {selectedFieldPos.yPt} pt ({selectedFieldPos.yMm} มม.)
+                  </span>
+
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleNudgeField(selectedOverlayField, -0.5, 0)}
+                      className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-mono cursor-pointer"
+                      title="เลื่อนซ้าย 0.5 pt"
+                    >
+                      X−
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleNudgeField(selectedOverlayField, 0.5, 0)}
+                      className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-mono cursor-pointer"
+                      title="เลื่อนขวา 0.5 pt"
+                    >
+                      X+
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleNudgeField(selectedOverlayField, 0, -0.5)}
+                      className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-mono cursor-pointer"
+                      title="เลื่อนลง 0.5 pt"
+                    >
+                      Y−
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleNudgeField(selectedOverlayField, 0, 0.5)}
+                      className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-mono cursor-pointer"
+                      title="เลื่อนขึ้น 0.5 pt"
+                    >
+                      Y+
+                    </button>
+                  </div>
+
+                  {(selectedFieldOffset.dx !== 0 || selectedFieldOffset.dy !== 0) && (
+                    <span className="text-[11px] font-mono text-teal-800 tabular-nums">
+                      ปรับแล้ว ({selectedFieldOffset.dx > 0 ? `+${selectedFieldOffset.dx}` : selectedFieldOffset.dx},{' '}
+                      {selectedFieldOffset.dy > 0 ? `+${selectedFieldOffset.dy}` : selectedFieldOffset.dy})
+                    </span>
+                  )}
+
+                  {hasCustomOffsets && (
+                    <button
+                      type="button"
+                      onClick={() => handleResetFieldOffsets(false)}
+                      className="ml-auto px-2 py-1 rounded border border-slate-300 bg-white hover:bg-rose-50 hover:text-rose-700 text-[11px] font-medium text-slate-600 cursor-pointer"
+                    >
+                      รีเซ็ตพิกัดทั้งหมด
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Canvas Viewport */}
             <div

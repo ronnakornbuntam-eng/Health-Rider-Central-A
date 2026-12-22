@@ -3,6 +3,8 @@ import {
   HospitalContract,
   AuditLogEntry,
   enrichHospitalAnalytics,
+  hasValidDocNumber,
+  hasHospitalActiveDocs,
 } from '../data/contractsData';
 
 export const HOSPITAL_EXCEL_COLUMNS = [
@@ -16,6 +18,8 @@ export const HOSPITAL_EXCEL_COLUMNS = [
   'Update AM',
   'ภาค',
   'ใบสั่งจ้างเลขที่',
+  'บันทึกข้อความ',
+  'เลขที่สัญญา',
   'วันเริ่มต้นสัญญา',
   'วันสิ้นสุดสัญญา',
   'วงเงินในใบสั่งจ้าง',
@@ -41,6 +45,9 @@ export interface ParsedExcelHospitalRow {
   postalCode: string;
   regionRaw: string;
   poNumber: string;
+  memoNumber: string;
+  contractNumber: string;
+  isSystemActive: boolean;
   startDateIso: string;
   endDateIso: string;
   poBudget: number | null;
@@ -60,6 +67,88 @@ export interface ExcelWorkbookPreview {
   skipCount: number;
 }
 
+const THAI_DIGITS = '๐๑๒๓๔๕๖๗๘๙';
+
+export function toAsciiDigits(raw: string): string {
+  return raw.replace(/[๐-๙]/g, (ch) => String(THAI_DIGITS.indexOf(ch)));
+}
+
+export function normalizeHcodeKey(raw?: string | null): string {
+  const cleaned = toAsciiDigits(String(raw ?? ''))
+    .trim()
+    .replace(/\s+/g, '')
+    .toLowerCase();
+  if (
+    !cleaned ||
+    cleaned === '-' ||
+    cleaned === 'ไม่มี' ||
+    cleaned === 'n/a' ||
+    cleaned === 'na' ||
+    cleaned === 'null' ||
+    cleaned === 'undefined' ||
+    cleaned === '0'
+  ) {
+    return '';
+  }
+  return cleaned;
+}
+
+export function normalizeHospitalNameKey(raw?: string | null): string {
+  let s = toAsciiDigits(String(raw ?? ''))
+    .trim()
+    .replace(/\s+/g, ' ');
+  if (!s || s === '-' || s === 'ไม่มี') return '';
+
+  s = s
+    .replace(/^โรงพยาบาลส่งเสริมสุขภาพตำบล\s*/u, 'รพ.สต.')
+    .replace(/^(?:โรงพยาบาล|รพ\.(?!สต\.))\s*/u, '')
+    .replace(/\s*\(\s*/g, '(')
+    .replace(/\s*\)\s*/g, ')')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+
+  return s;
+}
+
+export function findMatchingHospitalIndex(
+  hcode: string,
+  hospitalName: string,
+  list: HospitalContract[]
+): number {
+  const hcKey = normalizeHcodeKey(hcode);
+  const nameKey = normalizeHospitalNameKey(hospitalName);
+
+  // 1. Exact HCODE + Name match (highest priority)
+  if (hcKey && nameKey) {
+    const exactBothIdx = list.findIndex(
+      (h) =>
+        normalizeHcodeKey(h.hcode) === hcKey &&
+        normalizeHospitalNameKey(h.name) === nameKey
+    );
+    if (exactBothIdx >= 0) return exactBothIdx;
+  }
+
+  // 2. Primary HCODE match
+  if (hcKey) {
+    const hcodeIdx = list.findIndex((h) => normalizeHcodeKey(h.hcode) === hcKey);
+    if (hcodeIdx >= 0) return hcodeIdx;
+  }
+
+  // 3. Primary Hospital Name match (when HCODE is omitted or previously blank,
+  //    avoiding false merges between two hospitals that explicitly have different valid HCODEs)
+  if (nameKey) {
+    const nameIdx = list.findIndex((h) => {
+      if (normalizeHospitalNameKey(h.name) !== nameKey) return false;
+      const existingHc = normalizeHcodeKey(h.hcode);
+      return !hcKey || !existingHc || existingHc === hcKey;
+    });
+    if (nameIdx >= 0) return nameIdx;
+  }
+
+  return -1;
+}
+
 function normalizeHeaderKey(raw: string): string {
   return String(raw || '')
     .trim()
@@ -68,13 +157,35 @@ function normalizeHeaderKey(raw: string): string {
 }
 
 const HEADER_ALIASES: Record<string, string[]> = {
-  hcode: ['hcode', 'รหัสสถานพยาบาล', 'รพcode', 'รหัสhcode'],
-  hospitalName: ['ชื่อโรงพยาบาล', 'hospitalname', 'โรงพยาบาล', 'สถานพยาบาล', 'name'],
+  hcode: [
+    'hcode',
+    'hospcode',
+    'hospitalcode',
+    'รหัสสถานพยาบาล',
+    'รหัสโรงพยาบาล',
+    'รหัสรพ',
+    'รหัสหน่วยบริการ',
+    'รพcode',
+    'รหัสhcode',
+    'รหัส5หลัก',
+    'รหัส9หลัก',
+  ],
+  hospitalName: [
+    'ชื่อโรงพยาบาล',
+    'hospitalname',
+    'โรงพยาบาล',
+    'สถานพยาบาล',
+    'ชื่อสถานพยาบาล',
+    'ชื่อหน่วยบริการ',
+    'ชื่อรพ',
+    'รพ',
+    'name',
+  ],
   model: ['model', 'รูปแบบสัญญา', 'ประเภทสัญญา', 'โมเดล'],
-  province: ['จังหวัด', 'province'],
+  province: ['จังหวัด', 'จว', 'province'],
   cusId: ['cusid', 'cuscode', 'รหัสcus', 'รหัสลูกค้า'],
   hospitalType: ['ประเภทโรงพยาบาล', 'ประเภทสถานพยาบาล', 'hospitaltype', 'ระดับรพ'],
-  healthDistrict: ['เขตโรงพยาบาล', 'เขตสุขภาพ', 'เขตบริการสุขภาพ', 'healthdistrict', 'zone'],
+  healthDistrict: ['เขตโรงพยาบาล', 'เขตสุขภาพ', 'เขตบริการสุขภาพ', 'เขต', 'healthdistrict', 'zone'],
   updateAm: [
     'updateam',
     'am',
@@ -119,12 +230,69 @@ const HEADER_ALIASES: Record<string, string[]> = {
   district: ['อำเภอ', 'อำเภอเขต', 'district'],
   postalCode: ['รหัสไปรษณีย์', 'ไปรษณีย์', 'postalcode', 'zipcode', 'zip'],
   region: ['ภาค', 'ภูมิภาค', 'region'],
-  poNumber: ['ใบสั่งจ้างเลขที่', 'เลขที่ใบสั่งจ้าง', 'po', 'ponumber', 'contractno', 'เลขที่สัญญา'],
+  poNumber: ['ใบสั่งจ้างเลขที่', 'เลขที่ใบสั่งจ้าง', 'เลขที่po', 'ponumber', 'po', 'ใบสั่งจ้าง'],
+  memoNumber: ['บันทึกข้อความ', 'เลขที่บันทึก', 'บันทึกเลขที่', 'เลขที่บันทึกข้อความ', 'บันทึกข้อความเลขที่', 'บันทึก', 'memonumber', 'memono', 'memo'],
+  contractNumber: ['เลขที่สัญญา', 'สัญญาเลขที่', 'contractno', 'contractnumber', 'เลขสัญญา'],
   startDate: ['วันเริ่มต้นสัญญา', 'วันที่เริ่มสัญญา', 'วันเริ่มสัญญา', 'startdate', 'contractstartdate'],
   endDate: ['วันสิ้นสุดสัญญา', 'วันหมดอายุ', 'วันหมดอายุสัญญา', 'enddate', 'expirydate', 'contractexpirydate'],
   poBudget: ['วงเงินในใบสั่งจ้าง', 'วงเงินใบสั่งจ้าง', 'วงเงินสัญญา', 'วงเงิน', 'งบประมาณ', 'totalbudget', 'pobudget', 'budget'],
   spentBudget: ['ยอดใช้ไปแล้ว', 'ใช้ไปแล้ว', 'ใช้ไปสะสม', 'เบิกจ่ายแล้ว', 'ยอดวางบิลสะสม', 'spentbudget', 'spent'],
 };
+
+const ALL_KNOWN_HEADER_KEYS = new Set(Object.values(HEADER_ALIASES).flat());
+
+function sheetToRowObjects(sheet: XLSX.WorkSheet): Record<string, unknown>[] {
+  const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+    header: 1,
+    defval: '',
+    raw: true,
+  });
+
+  if (matrix.length === 0) return [];
+
+  let bestHeaderRowIdx = 0;
+  let bestScore = -1;
+  const maxScan = Math.min(matrix.length, 15);
+
+  for (let r = 0; r < maxScan; r++) {
+    const row = Array.isArray(matrix[r]) ? matrix[r] : [];
+    let score = 0;
+    for (const cell of row) {
+      const norm = normalizeHeaderKey(String(cell ?? ''));
+      if (norm && ALL_KNOWN_HEADER_KEYS.has(norm)) {
+        score += norm === 'hcode' || norm === 'ชื่อโรงพยาบาล' || norm === 'hospitalname' ? 3 : 1;
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestHeaderRowIdx = r;
+    }
+  }
+
+  const headerRow = Array.isArray(matrix[bestHeaderRowIdx]) ? matrix[bestHeaderRowIdx] : [];
+  const headers = headerRow.map((cell, colIdx) => {
+    const raw = String(cell ?? '').trim();
+    return raw || `__EMPTY_${colIdx}`;
+  });
+
+  const objects: Record<string, unknown>[] = [];
+  for (let r = bestHeaderRowIdx + 1; r < matrix.length; r++) {
+    const cells = Array.isArray(matrix[r]) ? matrix[r] : [];
+    const hasAnyValue = cells.some((c) => String(c ?? '').trim() !== '');
+    if (!hasAnyValue) continue;
+
+    const obj: Record<string, unknown> = {};
+    for (let c = 0; c < headers.length; c++) {
+      const key = headers[c];
+      if (!(key in obj) || String(obj[key] ?? '').trim() === '') {
+        obj[key] = cells[c] ?? '';
+      }
+    }
+    objects.push(obj);
+  }
+
+  return objects;
+}
 
 function getFieldValue(normalizedRow: Record<string, unknown>, fieldKey: keyof typeof HEADER_ALIASES): string {
   const aliases = HEADER_ALIASES[fieldKey];
@@ -169,7 +337,6 @@ function pad2(n: number): string {
 
 function normalizeYear(y: number): number {
   if (y < 100) {
-    // 2-digit Thai Buddhist year (e.g., 68 -> 2568 -> 2025) or CE
     return y >= 50 ? 2500 + y - 543 : 2000 + y;
   }
   return y > 2400 ? y - 543 : y;
@@ -191,7 +358,7 @@ export function parseExcelDateToIso(raw: unknown): string {
     }
   }
 
-  const str = String(raw).trim();
+  const str = toAsciiDigits(String(raw)).trim();
   if (!str || str === '-') return '';
 
   // Numeric serial passed as string
@@ -203,8 +370,8 @@ export function parseExcelDateToIso(raw: unknown): string {
     }
   }
 
-  // YYYY-MM-DD or YYYY/MM/DD
-  const ymd = str.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  // YYYY-MM-DD or YYYY/MM/DD (including ISO timestamps)
+  const ymd = str.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s].*)?$/);
   if (ymd) {
     const y = normalizeYear(Number(ymd[1]));
     const m = Number(ymd[2]);
@@ -215,7 +382,7 @@ export function parseExcelDateToIso(raw: unknown): string {
   }
 
   // DD/MM/YYYY or DD-MM-YYYY
-  const dmy = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})$/);
+  const dmy = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})(?:\s.*)?$/);
   if (dmy) {
     const d = Number(dmy[1]);
     const m = Number(dmy[2]);
@@ -225,8 +392,9 @@ export function parseExcelDateToIso(raw: unknown): string {
     }
   }
 
-  // Thai text date: e.g. "1 ต.ค. 2569" or "1 ตุลาคม 69"
-  const thaiMatch = str.match(/^(\d{1,2})\s+([^\s\d]+)\s+(\d{2,4})$/);
+  // Thai text date: e.g. "1 ต.ค. 2569", "1 ต.ค.2569", "1 ตุลาคม พ.ศ. 2569"
+  const cleanedThai = str.replace(/พ\.ศ\.?\s*/g, '').trim();
+  const thaiMatch = cleanedThai.match(/^(\d{1,2})\s*([^\s\d]+)\s*(\d{2,4})$/);
   if (thaiMatch) {
     const d = Number(thaiMatch[1]);
     const monthKey = thaiMatch[2].trim();
@@ -245,12 +413,57 @@ export function parseBudgetNumber(raw: unknown): number | null {
   if (typeof raw === 'number') {
     return Number.isFinite(raw) && raw >= 0 ? Math.round(raw * 100) / 100 : null;
   }
-  const cleaned = String(raw)
+  const cleaned = toAsciiDigits(String(raw))
     .replace(/บาท|THB|฿|,|\s/gi, '')
     .trim();
   if (!cleaned || cleaned === '-') return null;
   const parsed = Number(cleaned);
   return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed * 100) / 100 : null;
+}
+
+const PROVINCE_REGION_MAP: Record<string, HospitalContract['region']> = {
+  // ภาคเหนือ
+  'เชียงใหม่': 'ภาคเหนือ', 'เชียงราย': 'ภาคเหนือ', 'ลำปาง': 'ภาคเหนือ', 'ลำพูน': 'ภาคเหนือ',
+  'แม่ฮ่องสอน': 'ภาคเหนือ', 'น่าน': 'ภาคเหนือ', 'พะเยา': 'ภาคเหนือ', 'แพร่': 'ภาคเหนือ',
+  'อุตรดิตถ์': 'ภาคเหนือ', 'ตาก': 'ภาคเหนือ', 'สุโขทัย': 'ภาคเหนือ', 'พิษณุโลก': 'ภาคเหนือ',
+  'พิจิตร': 'ภาคเหนือ', 'เพชรบูรณ์': 'ภาคเหนือ', 'กำแพงเพชร': 'ภาคเหนือ', 'นครสวรรค์': 'ภาคเหนือ',
+  'อุทัยธานี': 'ภาคเหนือ',
+  // ภาคตะวันออกเฉียงเหนือ
+  'ขอนแก่น': 'ภาคตะวันออกเฉียงเหนือ', 'อุดรธานี': 'ภาคตะวันออกเฉียงเหนือ', 'เลย': 'ภาคตะวันออกเฉียงเหนือ',
+  'หนองคาย': 'ภาคตะวันออกเฉียงเหนือ', 'หนองบัวลำภู': 'ภาคตะวันออกเฉียงเหนือ', 'บึงกาฬ': 'ภาคตะวันออกเฉียงเหนือ',
+  'สกลนคร': 'ภาคตะวันออกเฉียงเหนือ', 'นครพนม': 'ภาคตะวันออกเฉียงเหนือ', 'มุกดาหาร': 'ภาคตะวันออกเฉียงเหนือ',
+  'กาฬสินธุ์': 'ภาคตะวันออกเฉียงเหนือ', 'มหาสารคาม': 'ภาคตะวันออกเฉียงเหนือ', 'ร้อยเอ็ด': 'ภาคตะวันออกเฉียงเหนือ',
+  'ยโสธร': 'ภาคตะวันออกเฉียงเหนือ', 'อำนาจเจริญ': 'ภาคตะวันออกเฉียงเหนือ', 'อุบลราชธานี': 'ภาคตะวันออกเฉียงเหนือ',
+  'ศรีสะเกษ': 'ภาคตะวันออกเฉียงเหนือ', 'สุรินทร์': 'ภาคตะวันออกเฉียงเหนือ', 'บุรีรัมย์': 'ภาคตะวันออกเฉียงเหนือ',
+  'นครราชสีมา': 'ภาคตะวันออกเฉียงเหนือ', 'ชัยภูมิ': 'ภาคตะวันออกเฉียงเหนือ',
+  // ภาคตะวันออก
+  'ชลบุรี': 'ภาคตะวันออก', 'ระยอง': 'ภาคตะวันออก', 'จันทบุรี': 'ภาคตะวันออก', 'ตราด': 'ภาคตะวันออก',
+  'ฉะเชิงเทรา': 'ภาคตะวันออก', 'ปราจีนบุรี': 'ภาคตะวันออก', 'สระแก้ว': 'ภาคตะวันออก', 'นครนายก': 'ภาคตะวันออก',
+  // ภาคตะวันตก
+  'กาญจนบุรี': 'ภาคตะวันตก', 'ราชบุรี': 'ภาคตะวันตก', 'เพชรบุรี': 'ภาคตะวันตก',
+  'ประจวบคีรีขันธ์': 'ภาคตะวันตก', 'สมุทรสงคราม': 'ภาคตะวันตก', 'สุพรรณบุรี': 'ภาคตะวันตก',
+  'นครปฐม': 'ภาคตะวันตก', 'สมุทรสาคร': 'ภาคตะวันตก',
+  // ภาคใต้
+  'ชุมพร': 'ภาคใต้', 'ระนอง': 'ภาคใต้', 'สุราษฎร์ธานี': 'ภาคใต้', 'พังงา': 'ภาคใต้',
+  'ภูเก็ต': 'ภาคใต้', 'กระบี่': 'ภาคใต้', 'นครศรีธรรมราช': 'ภาคใต้', 'ตรัง': 'ภาคใต้',
+  'พัทลุง': 'ภาคใต้', 'สตูล': 'ภาคใต้', 'สงขลา': 'ภาคใต้', 'ปัตตานี': 'ภาคใต้',
+  'ยะลา': 'ภาคใต้', 'นราธิวาส': 'ภาคใต้',
+  // ภาคกลาง
+  'กรุงเทพมหานคร': 'ภาคกลาง', 'กทม': 'ภาคกลาง', 'นนทบุรี': 'ภาคกลาง', 'ปทุมธานี': 'ภาคกลาง',
+  'สมุทรปราการ': 'ภาคกลาง', 'พระนครศรีอยุธยา': 'ภาคกลาง', 'อ่างทอง': 'ภาคกลาง', 'ลพบุรี': 'ภาคกลาง',
+  'สิงห์บุรี': 'ภาคกลาง', 'ชัยนาท': 'ภาคกลาง', 'สระบุรี': 'ภาคกลาง',
+};
+
+export function inferRegionFromProvince(provinceRaw?: string): HospitalContract['region'] | null {
+  const cleaned = String(provinceRaw || '')
+    .replace(/^(?:จ\.|จังหวัด)\s*/u, '')
+    .trim();
+  if (!cleaned || cleaned === '-') return null;
+  if (PROVINCE_REGION_MAP[cleaned]) return PROVINCE_REGION_MAP[cleaned];
+  for (const [prov, reg] of Object.entries(PROVINCE_REGION_MAP)) {
+    if (cleaned.includes(prov)) return reg;
+  }
+  return null;
 }
 
 export function normalizeRegion(raw: string): HospitalContract['region'] {
@@ -312,24 +525,10 @@ export function readExcelWorkbook(
   }
 
   const sheet = workbook.Sheets[selectedSheet];
-  const rawObjects = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
-    defval: '',
-    raw: true,
-  });
+  const rawObjects = sheetToRowObjects(sheet);
 
-  // Build quick lookup maps for existing hospitals
-  const byHcode = new Map<string, HospitalContract>();
-  const byCusId = new Map<string, HospitalContract>();
-  const byName = new Map<string, HospitalContract>();
-
-  existingHospitals.forEach((h) => {
-    const hc = (h.hcode || '').trim().toLowerCase();
-    const cus = (h.cusCode || '').trim().toLowerCase();
-    const nm = (h.name || '').replace(/^(?:โรงพยาบาล|รพ\.)\s*/u, '').trim().toLowerCase();
-    if (hc) byHcode.set(hc, h);
-    if (cus) byCusId.set(cus, h);
-    if (nm) byName.set(nm, h);
-  });
+  // Working copy so duplicate rows within the same Excel merge cleanly by Hcode & Hospital Name
+  const workingList: HospitalContract[] = [...existingHospitals];
 
   const nowThai = new Date().toLocaleDateString('th-TH', {
     day: '2-digit',
@@ -343,8 +542,9 @@ export function readExcelWorkbook(
       normalizedRow[normalizeHeaderKey(k)] = v;
     });
 
-    const hcode = getFieldValue(normalizedRow, 'hcode');
-    const hospitalName = getFieldValue(normalizedRow, 'hospitalName');
+    const hcodeRaw = toAsciiDigits(getFieldValue(normalizedRow, 'hcode')).trim();
+    const hcodeKey = normalizeHcodeKey(hcodeRaw);
+    const hospitalNameRaw = getFieldValue(normalizedRow, 'hospitalName').trim();
     const model = getFieldValue(normalizedRow, 'model');
     const province = getFieldValue(normalizedRow, 'province');
     const cusId = getFieldValue(normalizedRow, 'cusId');
@@ -359,6 +559,8 @@ export function readExcelWorkbook(
     const postalCodeRaw = getFieldValue(normalizedRow, 'postalCode');
     const regionRaw = getFieldValue(normalizedRow, 'region');
     const poNumber = getFieldValue(normalizedRow, 'poNumber');
+    const memoNumber = getFieldValue(normalizedRow, 'memoNumber');
+    const contractNumberRaw = getFieldValue(normalizedRow, 'contractNumber');
     const startDateRaw = getRawCellValue(normalizedRow, 'startDate');
     const endDateRaw = getRawCellValue(normalizedRow, 'endDate');
     const poBudgetRaw = getRawCellValue(normalizedRow, 'poBudget');
@@ -370,12 +572,12 @@ export function readExcelWorkbook(
     const importedSpent = parseBudgetNumber(spentBudgetRaw);
 
     const warnings: string[] = [];
-    if (!hcode && !hospitalName) {
+    if (!hcodeKey && !hospitalNameRaw) {
       warnings.push('ไม่พบ HCODE และชื่อโรงพยาบาล');
       return {
         rowNumber: idx + 2,
-        hcode,
-        hospitalName,
+        hcode: hcodeRaw,
+        hospitalName: hospitalNameRaw,
         model,
         province,
         cusId,
@@ -388,6 +590,9 @@ export function readExcelWorkbook(
         postalCode: postalCodeRaw,
         regionRaw,
         poNumber,
+        memoNumber,
+        contractNumber: contractNumberRaw,
+        isSystemActive: false,
         startDateIso,
         endDateIso,
         poBudget,
@@ -404,24 +609,21 @@ export function readExcelWorkbook(
       warnings.push(`แปลงวันสิ้นสุดไม่ได้ ("${String(endDateRaw)}")`);
     }
 
-    const strippedName = hospitalName.replace(/^(?:โรงพยาบาล|รพ\.)\s*/u, '').trim().toLowerCase();
-    const matched =
-      (hcode && byHcode.get(hcode.toLowerCase())) ||
-      (cusId && byCusId.get(cusId.toLowerCase())) ||
-      (strippedName && byName.get(strippedName)) ||
-      undefined;
+    // Match primarily by HCODE and ชื่อโรงพยาบาล
+    const matchedIdx = findMatchingHospitalIndex(hcodeRaw, hospitalNameRaw, workingList);
+    const matched = matchedIdx >= 0 ? workingList[matchedIdx] : undefined;
+    const isUpdatingExisting = matchedIdx >= 0 && matchedIdx < existingHospitals.length;
 
-    const resolvedName = hospitalName
-      ? hospitalName.startsWith('โรงพยาบาล') || hospitalName.startsWith('รพ.')
-        ? hospitalName
-        : `โรงพยาบาล${hospitalName}`
-      : matched?.name || `โรงพยาบาล (${hcode})`;
-
-    const resolvedRegion = regionRaw ? normalizeRegion(regionRaw) : matched?.region || 'ภาคกลาง';
+    const resolvedHcode = hcodeRaw || matched?.hcode || '-';
+    // Preserve exact hospital name as uploaded in Excel
+    const resolvedName = hospitalNameRaw || matched?.name || `รหัสสถานพยาบาล ${resolvedHcode}`;
+    const resolvedProvince = province || matched?.province || '-';
+    const resolvedRegion = regionRaw
+      ? normalizeRegion(regionRaw)
+      : inferRegionFromProvince(resolvedProvince) || matched?.region || 'ภาคกลาง';
     const resolvedType = hospitalTypeRaw
       ? normalizeHospitalType(hospitalTypeRaw)
       : matched?.hospitalType || 'รพ.ชุมชน (M2/F)';
-    const resolvedProvince = province || matched?.province || '-';
     const resolvedStart = startDateIso || matched?.contractStartDate || new Date().toISOString().slice(0, 10);
     const resolvedEnd = endDateIso || matched?.contractExpiryDate || '2027-09-30';
     const daysLeft = computeDaysUntil(resolvedEnd);
@@ -430,7 +632,11 @@ export function readExcelWorkbook(
         ? 'monthly_billing'
         : matched?.contractBillingType || 'annual_budget';
     const resolvedModel = model || matched?.contractCategory || 'ใบสั่งจ้าง (PO)';
-    const resolvedPoNumber = poNumber || matched?.documents?.po?.docNumber || matched?.contractNumber || '-';
+    const resolvedPoNumber = poNumber || matched?.documents?.po?.docNumber || '-';
+    const resolvedContractNumber =
+      contractNumberRaw || matched?.contractNumber || '-';
+    const resolvedMemoNumber =
+      memoNumber || matched?.documents?.memo?.docNumber || '';
     const resolvedPoAmount =
       poBudget !== null ? poBudget : matched?.poAmount ?? matched?.totalBudget ?? 0;
     const resolvedBudget =
@@ -448,12 +654,51 @@ export function readExcelWorkbook(
         ? Math.round((resolvedSpent / resolvedBudget) * 1000) / 10
         : 0;
 
-    const resolvedContractStatus: HospitalContract['contractStatus'] =
-      daysLeft <= 0
-        ? 'สิ้นสุดสัญญา'
-        : daysLeft <= 60
-        ? 'ใกล้หมดอายุ'
-        : 'มีผลบังคับใช้ (Active)';
+    const resolvedMemoDoc = hasValidDocNumber(resolvedMemoNumber)
+      ? {
+          docNumber: resolvedMemoNumber,
+          date: resolvedStart,
+          subject: matched?.documents?.memo?.subject || `บันทึกข้อความ (${resolvedName})`,
+          department: matched?.documents?.memo?.department || 'ฝ่ายบริหารทั่วไป/งานพัสดุ',
+          amount: resolvedPoAmount,
+          status: (matched?.documents?.memo?.status || 'อนุมัติแล้ว') as
+            | 'อนุมัติแล้ว'
+            | 'รอลงนาม'
+            | 'อยู่ระหว่างเสนอ',
+        }
+      : matched?.documents?.memo;
+
+    const hasActiveDocs = hasHospitalActiveDocs({
+      contractNumber: resolvedContractNumber,
+      documents: {
+        po: { docNumber: resolvedPoNumber } as HospitalContract['documents']['po'],
+        memo: resolvedMemoDoc,
+        contractAgreement: {
+          contractNumber: resolvedContractNumber,
+        } as HospitalContract['documents']['contractAgreement'],
+      } as HospitalContract['documents'],
+    });
+
+    const resolvedProcurementDocKind: 'contract' | 'po' | 'memo' =
+      hasValidDocNumber(resolvedMemoNumber) &&
+      !hasValidDocNumber(resolvedPoNumber) &&
+      !hasValidDocNumber(resolvedContractNumber)
+        ? 'memo'
+        : hasValidDocNumber(resolvedPoNumber) && !hasValidDocNumber(resolvedContractNumber)
+        ? 'po'
+        : model.toLowerCase().includes('บันทึก')
+        ? 'memo'
+        : model.toLowerCase().includes('ใบสั่งจ้าง') || model.toLowerCase().includes('po')
+        ? 'po'
+        : matched?.procurementDocKind || 'contract';
+
+    const resolvedContractStatus: HospitalContract['contractStatus'] = !hasActiveDocs
+      ? 'ยังไม่ขึ้นระบบ (Non-Active)'
+      : daysLeft <= 0
+      ? 'สิ้นสุดสัญญา'
+      : daysLeft <= 60
+      ? 'ใกล้หมดอายุ'
+      : 'มีผลบังคับใช้ (Active)';
 
     const auditEntry: AuditLogEntry = {
       id: `aud-xlsx-${Date.now()}-${idx}`,
@@ -462,18 +707,23 @@ export function readExcelWorkbook(
       editorRole: 'Admin ส่วนกลาง',
       action: 'นำเข้าข้อมูลจาก Excel',
       changesSummary: matched
-        ? `อัปเดตทะเบียน รพ. และใบสั่งจ้างจากไฟล์ ${fileName}`
-        : `เพิ่มทะเบียนโรงพยาบาลใหม่จากไฟล์ ${fileName}`,
+        ? `อัปเดตทะเบียน รพ. (${resolvedHcode} · ${resolvedName}) จากไฟล์ ${fileName}`
+        : `เพิ่มทะเบียนโรงพยาบาลใหม่ (${resolvedHcode} · ${resolvedName}) จากไฟล์ ${fileName}`,
     };
+
+    const generatedId = hcodeKey
+      ? `hosp-hc-${hcodeKey.replace(/[^a-z0-9_-]/g, '_')}`
+      : `hosp-xlsx-${Date.now()}-${idx}`;
 
     const baseHospital: HospitalContract = matched
       ? {
           ...matched,
-          hcode: hcode || matched.hcode,
+          hcode: resolvedHcode,
           cusCode: cusId || matched.cusCode,
           name: resolvedName,
           contractCategory: resolvedModel,
           contractBillingType: resolvedBillingType,
+          procurementDocKind: resolvedProcurementDocKind,
           fiscalYear: inferFiscalYear(resolvedStart, resolvedEnd),
           province: resolvedProvince,
           hospitalType: resolvedType,
@@ -482,15 +732,13 @@ export function readExcelWorkbook(
           amPhone: amPhoneRaw || matched.amPhone,
           amEmail: amEmailRaw || matched.amEmail,
           region: resolvedRegion,
-          contractNumber:
-            poNumber && (matched.contractNumber === '-' || !matched.contractNumber)
-              ? poNumber
-              : poNumber || matched.contractNumber,
+          contractNumber: resolvedContractNumber,
           contractStartDate: resolvedStart,
           contractExpiryDate: resolvedEnd,
           contractDuration: computeDurationLabel(resolvedStart, resolvedEnd),
           daysUntilExpiry: daysLeft,
           contractStatus: resolvedContractStatus,
+          serviceUsageStatus: hasActiveDocs ? 'active' : 'non_active',
           totalBudget: resolvedBudget,
           spentBudget: resolvedSpent,
           poAmount: resolvedPoAmount,
@@ -519,30 +767,32 @@ export function readExcelWorkbook(
             },
             contractAgreement: {
               ...matched.documents.contractAgreement,
-              contractNumber: resolvedPoNumber !== '-' ? resolvedPoNumber : matched.documents.contractAgreement.contractNumber,
+              contractNumber: resolvedContractNumber,
               effectiveStartDate: resolvedStart,
               effectiveEndDate: resolvedEnd,
             },
+            ...(resolvedMemoDoc ? { memo: resolvedMemoDoc } : {}),
           },
           auditLogs: [auditEntry, ...(matched.auditLogs || [])],
         }
       : {
-          id: `hosp-xlsx-${Date.now()}-${idx}`,
-          hcode: hcode || String(10000 + idx),
-          cusCode: cusId || `CUS-${hcode || idx + 1}`,
-          contractNumber: resolvedPoNumber,
+          id: generatedId,
+          hcode: resolvedHcode,
+          cusCode: cusId || (hcodeKey ? `CUS-${resolvedHcode}` : '-'),
+          contractNumber: resolvedContractNumber,
           name: resolvedName,
           hospitalType: resolvedType,
           healthDistrict: healthDistrict || undefined,
           contractCategory: resolvedModel,
           contractBillingType: resolvedBillingType,
+          procurementDocKind: resolvedProcurementDocKind,
           fiscalYear: inferFiscalYear(resolvedStart, resolvedEnd),
-          procurementDocKind: 'po',
           contractStartDate: resolvedStart,
           contractExpiryDate: resolvedEnd,
           contractDuration: computeDurationLabel(resolvedStart, resolvedEnd),
           daysUntilExpiry: daysLeft,
           contractStatus: resolvedContractStatus,
+          serviceUsageStatus: hasActiveDocs ? 'active' : 'non_active',
           province: resolvedProvince,
           region: resolvedRegion,
           address: {
@@ -562,7 +812,7 @@ export function readExcelWorkbook(
           poAmount: resolvedPoAmount,
           dailyBurnRate: 0,
           estimatedRunoutDays: Math.max(0, daysLeft),
-          amName: updateAm || 'ส่วนกลาง',
+          amName: updateAm || '-',
           amPhone: amPhoneRaw || '-',
           amEmail: amEmailRaw || '-',
           statusRisk:
@@ -608,23 +858,24 @@ export function readExcelWorkbook(
               penaltyPerLateHour: 0,
             },
             contractAgreement: {
-              contractNumber: resolvedPoNumber,
+              contractNumber: resolvedContractNumber,
               signedDate: resolvedStart,
               effectiveStartDate: resolvedStart,
               effectiveEndDate: resolvedEnd,
               stampDutyNumber: '-',
             },
+            ...(resolvedMemoDoc ? { memo: resolvedMemoDoc } : {}),
           },
           attachedFiles: [],
           auditLogs: [auditEntry],
         };
 
     const enriched = enrichHospitalAnalytics(baseHospital, idx);
-    // Update maps so subsequent duplicate rows in the same Excel file merge cleanly
-    if (enriched.hcode) byHcode.set(enriched.hcode.trim().toLowerCase(), enriched);
-    if (enriched.cusCode) byCusId.set(enriched.cusCode.trim().toLowerCase(), enriched);
-    const enrichedStripped = enriched.name.replace(/^(?:โรงพยาบาล|รพ\.)\s*/u, '').trim().toLowerCase();
-    if (enrichedStripped) byName.set(enrichedStripped, enriched);
+    if (matchedIdx >= 0) {
+      workingList[matchedIdx] = enriched;
+    } else {
+      workingList.push(enriched);
+    }
 
     return {
       rowNumber: idx + 2,
@@ -642,10 +893,13 @@ export function readExcelWorkbook(
       postalCode: baseHospital.address?.postalCode || '-',
       regionRaw: resolvedRegion,
       poNumber: resolvedPoNumber,
+      memoNumber: resolvedMemoDoc?.docNumber || '-',
+      contractNumber: resolvedContractNumber,
+      isSystemActive: hasActiveDocs,
       startDateIso: resolvedStart,
       endDateIso: resolvedEnd,
       poBudget: resolvedPoAmount,
-      action: matched ? 'update' : 'create',
+      action: isUpdatingExisting ? 'update' : 'create',
       matchedHospitalId: matched?.id,
       warnings,
       hospital: enriched,
@@ -676,6 +930,8 @@ export function downloadHospitalExcelTemplate(): void {
       'Update AM': 'คุณสมชาย ใจดี (ทีมอีสาน)',
       'ภาค': 'ภาคตะวันออกเฉียงเหนือ',
       'ใบสั่งจ้างเลขที่': 'PO-2570-0118',
+      'บันทึกข้อความ': '',
+      'เลขที่สัญญา': 'CNT-2570-0118',
       'วันเริ่มต้นสัญญา': '2026-10-01',
       'วันสิ้นสุดสัญญา': '2027-09-30',
       'วงเงินในใบสั่งจ้าง': 500000,
@@ -694,7 +950,9 @@ export function downloadHospitalExcelTemplate(): void {
       'เขตโรงพยาบาล': 'เขต 1',
       'Update AM': 'คุณวิภา รักบริการ (ทีมเหนือ)',
       'ภาค': 'ภาคเหนือ',
-      'ใบสั่งจ้างเลขที่': 'PO-2570-0245',
+      'ใบสั่งจ้างเลขที่': '',
+      'บันทึกข้อความ': 'บค.0032/2570',
+      'เลขที่สัญญา': '',
       'วันเริ่มต้นสัญญา': '2026-11-01',
       'วันสิ้นสุดสัญญา': '2027-10-31',
       'วงเงินในใบสั่งจ้าง': 1200000,
@@ -718,6 +976,8 @@ export function downloadHospitalExcelTemplate(): void {
     { wch: 14 },
     { wch: 24 },
     { wch: 24 },
+    { wch: 18 },
+    { wch: 18 },
     { wch: 18 },
     { wch: 16 },
     { wch: 16 },
@@ -744,7 +1004,9 @@ export function exportHospitalsToXlsx(hospitals: HospitalContract[], filePrefix:
     'เขตโรงพยาบาล': h.healthDistrict || '-',
     'Update AM': h.amName,
     'ภาค': h.region,
-    'ใบสั่งจ้างเลขที่': h.documents?.po?.docNumber || h.contractNumber,
+    'ใบสั่งจ้างเลขที่': h.documents?.po?.docNumber || '-',
+    'บันทึกข้อความ': h.documents?.memo?.docNumber || '-',
+    'เลขที่สัญญา': h.contractNumber || '-',
     'วันเริ่มต้นสัญญา': h.contractStartDate,
     'วันสิ้นสุดสัญญา': h.contractExpiryDate,
     'วงเงินในใบสั่งจ้าง': h.poAmount || h.totalBudget,

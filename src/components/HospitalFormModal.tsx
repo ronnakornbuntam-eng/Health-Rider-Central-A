@@ -27,7 +27,9 @@ import {
   AuditLogEntry, 
   AttachedFileItem,
   PendingChangeRequest,
-  BankGuaranteeInfo
+  BankGuaranteeInfo,
+  hasValidDocNumber,
+  enrichHospitalAnalytics,
 } from '../data/contractsData';
 
 interface HospitalFormModalProps {
@@ -49,8 +51,9 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
   const isCentral = currentRole.isCentralAdmin;
 
   // Form Fields State matching user requirements
+  const cleanVal = (v?: string) => (!v || v.trim() === '-' ? '' : v.trim());
   const [name, setName] = useState<string>(hospital?.name || '');
-  const [hcode, setHcode] = useState<string>(hospital?.hcode || '10999');
+  const [hcode, setHcode] = useState<string>(cleanVal(hospital?.hcode));
   const [hospitalType, setHospitalType] = useState<HospitalContract['hospitalType']>(
     hospital?.hospitalType || 'รพ.ชุมชน (M2/F)'
   );
@@ -63,14 +66,15 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
     hospital?.contractBillingType || 'annual_budget'
   );
 
-  const [contractNumber, setContractNumber] = useState<string>(hospital?.contractNumber || 'CNT-2568-001');
+  const [contractNumber, setContractNumber] = useState<string>(cleanVal(hospital?.contractNumber));
   const [contractStartDate, setContractStartDate] = useState<string>(hospital?.contractStartDate || '2026-10-01');
   const [contractExpiryDate, setContractExpiryDate] = useState<string>(hospital?.contractExpiryDate || '2027-09-30');
   const [contractDuration, setContractDuration] = useState<string>(hospital?.contractDuration || '12 เดือน (365 วัน)');
   
-  // PO & QT
-  const [poNumber, setPoNumber] = useState<string>(hospital?.documents.po.docNumber || 'PO-2568-001');
-  const [qtNumber, setQtNumber] = useState<string>(hospital?.documents.qt.docNumber || 'QT-2568-001');
+  // PO, Memo & QT
+  const [poNumber, setPoNumber] = useState<string>(cleanVal(hospital?.documents.po.docNumber));
+  const [memoNumber, setMemoNumber] = useState<string>(cleanVal(hospital?.documents.memo?.docNumber));
+  const [qtNumber, setQtNumber] = useState<string>(cleanVal(hospital?.documents.qt.docNumber));
 
   // Bank Guarantee (BG / หนังสือค้ำประกันสัญญา - User requirement)
   const [hasBankGuarantee, setHasBankGuarantee] = useState<boolean>(hospital?.hasBankGuarantee || false);
@@ -111,7 +115,6 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
   );
 
   // Address (treat placeholder '-' as empty so users can fill clean values)
-  const cleanVal = (v?: string) => (!v || v.trim() === '-' ? '' : v.trim());
   const [fullAddress, setFullAddress] = useState<string>(cleanVal(hospital?.address.fullAddress));
   const [subdistrict, setSubdistrict] = useState<string>(cleanVal(hospital?.address.subdistrict));
   const [district, setDistrict] = useState<string>(cleanVal(hospital?.address.district));
@@ -141,7 +144,7 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
 
   // Status
   const [contractStatus, setContractStatus] = useState<HospitalContract['contractStatus']>(
-    hospital?.contractStatus || 'มีผลบังคับใช้ (Active)'
+    hospital?.contractStatus || 'ยังไม่ขึ้นระบบ (Non-Active)'
   );
 
   // Coordinator & AM
@@ -308,12 +311,18 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
     const effectiveTotalBudget = contractBillingType === 'monthly_billing' ? 0 : totalBudget;
     const effectivePoAmount = contractBillingType === 'monthly_billing' ? 0 : (poAmount || totalBudget);
 
+    const resolvedHcode = hcode.trim() || hospital?.hcode || '-';
+    const resolvedContractNo = contractNumber.trim() || '-';
+    const resolvedPoNo = poNumber.trim() || '-';
+    const resolvedMemoNo = memoNumber.trim();
+    const resolvedQtNo = qtNumber.trim() || '-';
+
     // Construct the payload object
-    const finalHospitalData: HospitalContract = {
+    const rawHospitalData: HospitalContract = {
       id: hospital?.id || `hosp-${Date.now()}`,
-      hcode: isCentral ? hcode : hospital?.hcode || '10999',
-      cusCode: hospital?.cusCode || `CUS-${hcode}`,
-      contractNumber,
+      hcode: isCentral ? resolvedHcode : hospital?.hcode || resolvedHcode,
+      cusCode: hospital?.cusCode || (resolvedHcode !== '-' ? `CUS-${resolvedHcode}` : '-'),
+      contractNumber: resolvedContractNo,
       name,
       hospitalType,
       contractCategory,
@@ -340,7 +349,7 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
       remainingBudget: contractBillingType === 'monthly_billing' ? 0 : effectiveTotalBudget - (hospital?.spentBudget || 0),
       spentPercent: contractBillingType === 'monthly_billing' ? 0 : (hospital?.spentPercent || 0),
       poAmount: effectivePoAmount,
-      dailyBurnRate: hospital?.dailyBurnRate || 3500,
+      dailyBurnRate: hospital?.dailyBurnRate || 0,
       estimatedRunoutDays: hospital?.estimatedRunoutDays || 60,
       amName: amName.trim() || currentRole.amName || 'ส่วนกลาง',
       amPhone: amPhone.trim() || '-',
@@ -348,11 +357,11 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
       statusRisk: hospital?.statusRisk || 'normal',
       legalStatus: hospital?.legalStatus || 'ปกติ (สมบูรณ์)',
       stampDutyStatus: hospital?.stampDutyStatus || 'ชำระ e-Stamp แล้ว',
-      monthlyTransactions: hospital?.monthlyTransactions || 500,
+      monthlyTransactions: hospital?.monthlyTransactions || 0,
       lastUpdated: isCentral ? 'เมื่อสักครู่' : 'รอตรวจสอบจากส่วนกลาง',
       documents: {
         qt: {
-          docNumber: qtNumber,
+          docNumber: resolvedQtNo,
           date: hospital?.documents.qt.date || contractStartDate,
           amount: effectivePoAmount,
           title: `ใบเสนอราคาบริการจัดส่งยาถึงบ้าน - ${name}`,
@@ -362,7 +371,7 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
           unitPricePerTrip: 50,
         },
         po: {
-          docNumber: poNumber,
+          docNumber: resolvedPoNo,
           date: hospital?.documents.po.date || contractStartDate,
           amount: effectivePoAmount,
           title: `ใบสั่งจ้างบริการส่งยาถึงบ้านผู้ป่วย - ${name}`,
@@ -371,7 +380,7 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
           paymentTerms: hospital?.documents.po.paymentTerms || 'เครดิตเทอม 30 วัน',
         },
         tor: hospital?.documents.tor || {
-          docNumber: `TOR-${contractNumber}`,
+          docNumber: resolvedContractNo !== '-' ? `TOR-${resolvedContractNo}` : '-',
           version: 'ฉบับสมบูรณ์',
           effectiveDate: contractStartDate,
           scopeSummary: 'บริการขนส่งยาและเวชภัณฑ์ผู้ป่วยถึงบ้านในพื้นที่รับผิดชอบ',
@@ -380,17 +389,29 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
           penaltyPerLateHour: 50,
         },
         contractAgreement: {
-          contractNumber,
+          contractNumber: resolvedContractNo,
           signedDate: contractStartDate,
           effectiveStartDate: contractStartDate,
           effectiveEndDate: contractExpiryDate,
           stampDutyNumber: hospital?.documents.contractAgreement.stampDutyNumber || 'ESM-2568-AUTO',
         },
+        ...(hasValidDocNumber(resolvedMemoNo)
+          ? {
+              memo: {
+                docNumber: resolvedMemoNo,
+                date: hospital?.documents.memo?.date || contractStartDate,
+                subject: hospital?.documents.memo?.subject || `บันทึกข้อความ (${name.trim()})`,
+                department: hospital?.documents.memo?.department || 'ฝ่ายบริหารทั่วไป/งานพัสดุ',
+                amount: effectivePoAmount,
+                status: hospital?.documents.memo?.status || 'อนุมัติแล้ว',
+              },
+            }
+          : {}),
       },
       attachedFiles,
       hasBankGuarantee,
       bankGuarantee: hasBankGuarantee ? {
-        bgNumber: bgNumber.trim() || `BG-KTB-2569-${hcode}`,
+        bgNumber: bgNumber.trim() || `BG-KTB-2569-${resolvedHcode}`,
         bankName: bgBankName,
         guaranteeAmount: bgGuaranteeAmount,
         guaranteePercent: bgGuaranteePercent,
@@ -398,7 +419,7 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
         issueDate: bgIssueDate || contractStartDate,
         expiryDate: bgExpiryDate || contractExpiryDate,
         status: bgStatus,
-        fileName: bgFileName.trim() || `หนังสือค้ำประกันสัญญา_${bgBankName.split(' ')[0]}_${contractNumber}.pdf`,
+        fileName: bgFileName.trim() || `หนังสือค้ำประกันสัญญา_${bgBankName.split(' ')[0]}_${resolvedContractNo}.pdf`,
         fileSize: bgFileSize || '1.4 MB',
         uploadedAt: timestampStr,
         uploadedBy: currentRole.amName || currentRole.name,
@@ -407,6 +428,8 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
       monthlyBillings: hospital?.monthlyBillings || [],
       auditLogs: hospital?.auditLogs || [],
     };
+
+    const finalHospitalData = enrichHospitalAnalytics(rawHospitalData, 0);
 
     if (isCentral) {
       // Direct update for Central Admin
@@ -418,7 +441,7 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
         action: !isEditing ? 'เพิ่มโรงพยาบาลใหม่' : 'อนุมัติวงเงินโดยส่วนกลาง',
         changesSummary: !isEditing 
           ? `ส่วนกลางเพิ่มข้อมูล รพ. ${name} (${region}) วงเงิน ${contractBillingType === 'monthly_billing' ? 'รายเดือน' : effectiveTotalBudget.toLocaleString() + ' บาท'}`
-          : `ส่วนกลางอนุมัติ/ปรับปรุงข้อมูล รพ. ${name} เลขที่สัญญา ${contractNumber}`,
+          : `ส่วนกลางอนุมัติ/ปรับปรุงข้อมูล รพ. ${name} เลขที่สัญญา ${resolvedContractNo}`,
       };
       finalHospitalData.auditLogs = [auditEntry, ...(hospital?.auditLogs || [])];
       onSaveDirect(finalHospitalData, auditEntry);
@@ -683,10 +706,9 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
                 </label>
                 <input
                   type="text"
-                  required
                   value={contractNumber}
                   onChange={(e) => setContractNumber(e.target.value)}
-                  placeholder="CNT-2567-089"
+                  placeholder="เว้นว่างได้หากยังไม่ขึ้นระบบ"
                   className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md font-mono focus:outline-teal-600"
                 />
               </div>
@@ -742,7 +764,8 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
                 onChange={(e) => setContractStatus(e.target.value as any)}
                 className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md focus:outline-teal-600"
               >
-                <option value="มีผลบังคับใช้ (Active)">มีผลบังคับใช้ (Active)</option>
+                <option value="มีผลบังคับใช้ (Active)">มีผลบังคับใช้ (Active - ขึ้นระบบ)</option>
+                <option value="ยังไม่ขึ้นระบบ (Non-Active)">ยังไม่ขึ้นระบบ (Non-Active)</option>
                 <option value="รอตรวจสอบ">รอตรวจสอบ (Pending Approval)</option>
                 <option value="ร่างสัญญา">ร่างสัญญา (Draft)</option>
                 <option value="ใกล้หมดอายุ">ใกล้หมดอายุ (&lt; 60 วัน)</option>
@@ -752,14 +775,25 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
             </div>
           </div>
 
-          {/* Section 3: เลขที่ PO, QT & วงเงิน */}
+          {/* Section 3: เลขที่ PO, บันทึกข้อความ, QT & วงเงิน */}
           <div className="space-y-3">
-            <h4 className="font-bold text-slate-900 text-sm border-b border-slate-200 pb-1.5 flex items-center gap-1.5">
-              <DollarSign className="w-4 h-4 text-teal-700" />
-              <span>3. เลขที่ PO / QT &amp; วงเงินงบประมาณ</span>
+            <h4 className="font-bold text-slate-900 text-sm border-b border-slate-200 pb-1.5 flex items-center justify-between gap-2 flex-wrap">
+              <span className="flex items-center gap-1.5">
+                <DollarSign className="w-4 h-4 text-teal-700" />
+                <span>3. เลขที่ PO / บันทึกข้อความ / QT &amp; วงเงินงบประมาณ</span>
+              </span>
+              {hasValidDocNumber(poNumber) || hasValidDocNumber(memoNumber) || hasValidDocNumber(contractNumber) ? (
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                  สถานะขึ้นระบบ: Active (ขึ้นระบบแล้ว)
+                </span>
+              ) : (
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                  สถานะขึ้นระบบ: Non-Active (ยังไม่ขึ้นระบบ)
+                </span>
+              )}
             </h4>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
                   เลขที่ใบสั่งจ้าง (PO)
@@ -768,7 +802,20 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
                   type="text"
                   value={poNumber}
                   onChange={(e) => setPoNumber(e.target.value)}
-                  placeholder="PO-KLUNG-67-0044"
+                  placeholder="เว้นว่างได้หากยังไม่มี PO"
+                  className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md font-mono focus:outline-teal-600"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  เลขที่บันทึกข้อความ (Memo)
+                </label>
+                <input
+                  type="text"
+                  value={memoNumber}
+                  onChange={(e) => setMemoNumber(e.target.value)}
+                  placeholder="เช่น บค.0032/2570"
                   className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md font-mono focus:outline-teal-600"
                 />
               </div>
@@ -781,7 +828,7 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
                   type="text"
                   value={qtNumber}
                   onChange={(e) => setQtNumber(e.target.value)}
-                  placeholder="QT-2567-089-V2"
+                  placeholder="QT-2570-001"
                   className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md font-mono focus:outline-teal-600"
                 />
               </div>

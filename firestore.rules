@@ -23,24 +23,95 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedGmail() {
-      return isSignedIn() &&
-        request.auth.token.email_verified == true &&
-        request.auth.token.email is string &&
-        request.auth.token.email.size() <= 160 &&
-        request.auth.token.email.matches('^[^@]+@[gG][mM][aA][iI][lL]\\.[cC][oO][mM]$');
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() >= 3 &&
+        email.size() <= 160 &&
+        email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
     }
 
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function isAdmin() {
-      return isVerifiedGmail() && (
-        request.auth.token.email.lower() == 'ronnakorn2558@gmail.com' ||
-        request.auth.token.email.lower() == 'ronnakornbuntam@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+    // Verified email check prevents unverified Email/Password account spoofing
+    function isBootstrappedSuperAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() <= 160 && (
+          request.auth.token.email.lower() == 'ronnakorn2558@gmail.com' ||
+          request.auth.token.email.lower() == 'ronnakornbuntam@gmail.com'
+        );
+    }
+
+    function userDocPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function hasUserProfile() {
+      return isSignedIn() && exists(userDocPath());
+    }
+
+    function myProfile() {
+      return get(userDocPath()).data;
+    }
+
+    function isActiveRbacUser() {
+      return isBootstrappedSuperAdmin() || (hasUserProfile() && myProfile().status == 'active');
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedSuperAdmin() || (
+        hasUserProfile() &&
+        myProfile().status == 'active' &&
+        myProfile().role == 'super_admin'
       );
+    }
+
+    function isAdmin() {
+      return isSuperAdmin();
+    }
+
+    function isRegionalAdmin() {
+      return hasUserProfile() &&
+        myProfile().status == 'active' &&
+        myProfile().role == 'regional_admin';
+    }
+
+    function isRegionalUser() {
+      return hasUserProfile() &&
+        myProfile().status == 'active' &&
+        myProfile().role == 'regional_user';
+    }
+
+    function canWriteRegionData() {
+      return isSuperAdmin() || isRegionalAdmin() || isRegionalUser();
+    }
+
+    function canDeleteRegionData() {
+      return isSuperAdmin() || isRegionalAdmin();
+    }
+
+    function isValidRbacRole(role) {
+      return role is string &&
+        role.size() >= 1 &&
+        role.size() <= 32 &&
+        role in ['super_admin', 'regional_admin', 'regional_user', 'viewer'];
+    }
+
+    function isValidRbacRegion(region) {
+      return region is string &&
+        region.size() >= 1 &&
+        region.size() <= 24 &&
+        region in ['central', 'north', 'isan', 'south'];
+    }
+
+    function isValidRbacStatus(status) {
+      return status is string &&
+        status.size() >= 1 &&
+        status.size() <= 16 &&
+        status in ['active', 'inactive'];
     }
 
     function isValidRegionScope(scope) {
@@ -57,23 +128,84 @@ service cloud.firestore {
         reg in ['ภาคกลาง', 'ภาคเหนือ', 'ภาคตะวันออกเฉียงเหนือ', 'ภาคตะวันออก', 'ภาคตะวันตก', 'ภาคใต้'];
     }
 
-    function isValidUserAccessProfile(data, userId) {
-      return data.keys().hasAll(['uid', 'email', 'displayName', 'regionScope', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'regionScope', 'createdAt', 'updatedAt']) &&
-        data.uid is string &&
-        isValidId(data.uid) &&
-        data.uid == userId &&
-        data.email is string &&
-        data.email.size() >= 11 &&
-        data.email.size() <= 160 &&
-        data.email.matches('^[^@]+@[gG][mM][aA][iI][lL]\\.[cC][oO][mM]$') &&
-        data.displayName is string &&
-        data.displayName.size() >= 1 &&
-        data.displayName.size() <= 120 &&
+    function matchesMyThaiRegion(thaiRegion) {
+      return isSuperAdmin() || (
+        hasUserProfile() &&
+        myProfile().status == 'active' && (
+          (myProfile().region == 'central' && thaiRegion in ['ภาคกลาง', 'ภาคตะวันออก', 'ภาคตะวันตก']) ||
+          (myProfile().region == 'north' && thaiRegion == 'ภาคเหนือ') ||
+          (myProfile().region == 'isan' && thaiRegion == 'ภาคตะวันออกเฉียงเหนือ') ||
+          (myProfile().region == 'south' && thaiRegion == 'ภาคใต้')
+        )
+      );
+    }
+
+    function matchesMyRbacRegion(rbacRegion) {
+      return isSuperAdmin() || (
+        hasUserProfile() &&
+        myProfile().status == 'active' &&
+        myProfile().region == rbacRegion
+      );
+    }
+
+    function isValidRbacUser(data, userId) {
+      return data.keys().hasAll(['name', 'email', 'role', 'region', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'name', 'displayName', 'email', 'role', 'region', 'status',
+          'photoURL', 'regionScope', 'createdAt', 'updatedAt', 'lastLoginAt'
+        ]) &&
+        (!('uid' in data) || (data.uid is string && isValidId(data.uid) && data.uid == userId)) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120)) &&
+        isValidEmail(data.email) &&
+        isValidRbacRole(data.role) &&
+        isValidRbacRegion(data.region) &&
+        isValidRbacStatus(data.status) &&
         (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
-        isValidRegionScope(data.regionScope) &&
+        (!('regionScope' in data) || isValidRegionScope(data.regionScope)) &&
         data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
+        data.updatedAt is timestamp &&
+        (!('lastLoginAt' in data) || data.lastLoginAt == null || data.lastLoginAt is timestamp);
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['userId', 'userName', 'action', 'module', 'targetId', 'region', 'timestamp']) &&
+        data.keys().hasOnly(['userId', 'userName', 'action', 'module', 'targetId', 'region', 'details', 'timestamp']) &&
+        data.userId is string && isValidId(data.userId) && data.userId == request.auth.uid &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120 &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
+        data.module is string && data.module.size() >= 1 && data.module.size() <= 60 &&
+        data.targetId is string && data.targetId.size() <= 128 &&
+        data.region is string && data.region.size() >= 1 && data.region.size() <= 24 &&
+        data.region in ['central', 'north', 'isan', 'south', 'all'] &&
+        (!('details' in data) || (data.details is string && data.details.size() <= 400)) &&
+        data.timestamp is timestamp;
+    }
+
+    function isValidRegistrationRequest(data, requestId) {
+      return data.keys().hasAll([
+          'uid', 'name', 'email', 'phone', 'employeeId',
+          'requestedRegion', 'approvedRegion', 'role',
+          'status', 'rejectionReason', 'createdAt', 'reviewedAt', 'reviewedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'name', 'email', 'phone', 'employeeId',
+          'requestedRegion', 'approvedRegion', 'role',
+          'status', 'rejectionReason', 'createdAt', 'reviewedAt', 'reviewedBy'
+        ]) &&
+        data.uid is string && isValidId(data.uid) && data.uid == requestId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        isValidEmail(data.email) &&
+        data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 30 &&
+        data.employeeId is string && data.employeeId.size() <= 40 &&
+        isValidRbacRegion(data.requestedRegion) &&
+        (data.approvedRegion == null || isValidRbacRegion(data.approvedRegion)) &&
+        (data.role == null || isValidRbacRole(data.role)) &&
+        data.status is string && data.status in ['pending', 'approved', 'rejected'] &&
+        (data.rejectionReason == null || (data.rejectionReason is string && data.rejectionReason.size() <= 400)) &&
+        data.createdAt is timestamp &&
+        (data.reviewedAt == null || data.reviewedAt is timestamp) &&
+        (data.reviewedBy == null || (data.reviewedBy is string && data.reviewedBy.size() <= 160));
     }
 
     function isValidQuotationFormData(fd) {
@@ -137,7 +269,7 @@ service cloud.firestore {
         data.sequenceNumber is int && data.sequenceNumber >= 1 &&
         isValidThaiRegion(data.region) &&
         data.createdByUid is string && isValidId(data.createdByUid) &&
-        data.createdByEmail is string && data.createdByEmail.size() <= 160 &&
+        isValidEmail(data.createdByEmail) &&
         data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120 &&
         data.status is string && data.status in ['pending_approval', 'approved', 'revision_requested'] &&
         isValidQuotationFormData(data.formData) &&
@@ -215,10 +347,7 @@ service cloud.firestore {
         ]) &&
         data.id is string && isValidId(data.id) && data.id == hospitalId &&
         data.ownerUid is string && isValidId(data.ownerUid) &&
-        data.ownerEmail is string &&
-        data.ownerEmail.size() >= 11 &&
-        data.ownerEmail.size() <= 160 &&
-        data.ownerEmail.matches('^[^@]+@[gG][mM][aA][iI][lL]\\.[cC][oO][mM]$') &&
+        isValidEmail(data.ownerEmail) &&
         data.hcode is string && data.hcode.size() <= 40 &&
         data.cusCode is string && data.cusCode.size() <= 60 &&
         data.contractNumber is string && data.contractNumber.size() <= 80 &&
@@ -271,7 +400,12 @@ service cloud.firestore {
         (!('alertDescription' in data) || (data.alertDescription is string && data.alertDescription.size() <= 400)) &&
         (!('systemRecommendation' in data) || (data.systemRecommendation is string && data.systemRecommendation.size() <= 400)) &&
         isValidHospitalDocumentsMap(data.documents) &&
-        (!('attachedFiles' in data) || (data.attachedFiles is list && data.attachedFiles.size() >= 1 && data.attachedFiles.size() <= 50 && data.attachedFiles[0] is map)) &&
+        (!('attachedFiles' in data) || (
+          data.attachedFiles is list && (
+            data.attachedFiles.size() == 0 ||
+            (data.attachedFiles.size() <= 50 && data.attachedFiles[0] is map)
+          )
+        )) &&
         (!('hasBankGuarantee' in data) || data.hasBankGuarantee is bool) &&
         (!('bankGuarantee' in data) || (
           data.bankGuarantee is map &&
@@ -281,62 +415,155 @@ service cloud.firestore {
             'uploadedAt', 'uploadedBy', 'notes'
           ])
         )) &&
-        (!('monthlyBillings' in data) || (data.monthlyBillings is list && data.monthlyBillings.size() >= 1 && data.monthlyBillings.size() <= 200 && data.monthlyBillings[0] is map)) &&
-        (!('auditLogs' in data) || (data.auditLogs is list && data.auditLogs.size() >= 1 && data.auditLogs.size() <= 100 && data.auditLogs[0] is map)) &&
+        (!('monthlyBillings' in data) || (
+          data.monthlyBillings is list && (
+            data.monthlyBillings.size() == 0 ||
+            (data.monthlyBillings.size() <= 200 && data.monthlyBillings[0] is map)
+          )
+        )) &&
+        (!('auditLogs' in data) || (
+          data.auditLogs is list && (
+            data.auditLogs.size() == 0 ||
+            (data.auditLogs.size() <= 100 && data.auditLogs[0] is map)
+          )
+        )) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
+    // =========================================================================
+    // USERS (RBAC Profiles & Status Enforcement)
+    // =========================================================================
     match /users/{userId} {
-      allow get: if isValidId(userId) && isVerifiedGmail() && (isAdmin() || isOwner(userId));
-      allow list: if isVerifiedGmail() && (isAdmin() || resource.data.uid == request.auth.uid);
+      // Allow owner to read own profile so UI can detect `status == 'inactive'` and sign them out
+      allow get: if isValidId(userId) && isSignedIn() && (isOwner(userId) || isSuperAdmin());
+      allow list: if isSignedIn() && isSuperAdmin();
 
+      // Only Super Admin (including verified bootstrapped Super Admin) may provision user profiles
       allow create: if isValidId(userId) &&
-        isVerifiedGmail() &&
-        isOwner(userId) &&
-        isValidUserAccessProfile(incoming(), userId) &&
-        incoming().uid == request.auth.uid &&
-        incoming().email.lower() == request.auth.token.email.lower() &&
+        isSuperAdmin() &&
+        isValidRbacUser(incoming(), userId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
+      // Super Admin manages role/region/status/name; active owner may ONLY update lastLoginAt/updatedAt
       allow update: if isValidId(userId) &&
-        isVerifiedGmail() &&
-        (isOwner(userId) || isAdmin()) &&
-        isValidUserAccessProfile(incoming(), userId) &&
+        isSignedIn() &&
+        isValidRbacUser(incoming(), userId) &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (
+            isSuperAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'uid', 'name', 'displayName', 'role', 'region', 'status',
+              'photoURL', 'regionScope', 'lastLoginAt', 'updatedAt'
+            ])
+          ) || (
+            isOwner(userId) &&
+            existing().status == 'active' &&
+            incoming().lastLoginAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastLoginAt', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isSuperAdmin() && userId != request.auth.uid;
+    }
+
+    // =========================================================================
+    // ACTIVITY LOGS (Immutable RBAC Audit Trail)
+    // =========================================================================
+    match /activity_logs/{logId} {
+      allow get: if isValidId(logId) && isActiveRbacUser() && (
+        isSuperAdmin() || resource == null || matchesMyRbacRegion(existing().region)
+      );
+      allow list: if isActiveRbacUser() && (
+        isSuperAdmin() || matchesMyRbacRegion(existing().region)
+      );
+
+      allow create: if isValidId(logId) &&
+        isActiveRbacUser() &&
+        isValidActivityLog(incoming()) &&
+        incoming().timestamp == request.time && (
+          isSuperAdmin() || incoming().region == myProfile().region
+        );
+
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // REGISTRATION REQUESTS (First-Time Signup & Super Admin Approval Queue)
+    // =========================================================================
+    match /registration_requests/{requestId} {
+      // Applicant can read only their own request (to display Pending/Approved/Rejected status)
+      allow get: if isValidId(requestId) && isSignedIn() && (
+        isSuperAdmin() || requestId == request.auth.uid
+      );
+      allow list: if isSignedIn() && isSuperAdmin();
+
+      // Applicant creates pending request with NO role/approval fields set
+      allow create: if isValidId(requestId) &&
+        isSignedIn() &&
+        requestId == request.auth.uid &&
+        isValidRegistrationRequest(incoming(), requestId) &&
+        incoming().uid == request.auth.uid &&
+        incoming().email.lower() == request.auth.token.email.lower() &&
+        incoming().status == 'pending' &&
+        incoming().approvedRegion == null &&
+        incoming().role == null &&
+        incoming().rejectionReason == null &&
+        incoming().reviewedAt == null &&
+        incoming().reviewedBy == null &&
+        incoming().createdAt == request.time;
+
+      // Strictly Super Admin only may approve, reject, change region, or assign role
+      allow update: if isValidId(requestId) &&
+        isSuperAdmin() &&
+        isValidRegistrationRequest(incoming(), requestId) &&
         incoming().uid == existing().uid &&
         incoming().email == existing().email &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'regionScope', 'updatedAt']);
+        incoming().reviewedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'approvedRegion', 'role', 'status', 'rejectionReason', 'reviewedAt', 'reviewedBy'
+        ]);
 
       allow delete: if false;
     }
 
+    // =========================================================================
+    // QUOTATIONS (Regional Scoped, Super Admin Approval Only)
+    // =========================================================================
     match /quotations/{quotationId} {
-      allow get: if isValidId(quotationId) && isVerifiedGmail() && (isAdmin() || resource == null || existing().createdByUid == request.auth.uid);
-      allow list: if isVerifiedGmail() && (isAdmin() || resource.data.createdByUid == request.auth.uid);
+      allow get: if isValidId(quotationId) && isActiveRbacUser() && (
+        isSuperAdmin() || resource == null || matchesMyThaiRegion(existing().region)
+      );
+      allow list: if isActiveRbacUser() && (
+        isSuperAdmin() || matchesMyThaiRegion(existing().region)
+      );
 
       allow create: if isValidId(quotationId) &&
-        isVerifiedGmail() &&
+        isActiveRbacUser() &&
+        canWriteRegionData() &&
         isValidQuotationRequest(incoming(), quotationId) &&
         incoming().createdByUid == request.auth.uid &&
-        incoming().createdByEmail.lower() == request.auth.token.email.lower() &&
+        matchesMyThaiRegion(incoming().region) &&
         incoming().status == 'pending_approval' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
       allow update: if isValidId(quotationId) &&
-        isVerifiedGmail() &&
+        isActiveRbacUser() &&
         isValidQuotationRequest(incoming(), quotationId) &&
         incoming().id == existing().id &&
         incoming().createdByUid == existing().createdByUid &&
         incoming().createdByEmail == existing().createdByEmail &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          isAdmin() ||
-          (
-            existing().createdByUid == request.auth.uid &&
+          isSuperAdmin() || (
+            canWriteRegionData() &&
+            matchesMyThaiRegion(existing().region) &&
+            matchesMyThaiRegion(incoming().region) &&
             existing().status in ['pending_approval', 'revision_requested'] &&
             incoming().status == 'pending_approval' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['formData', 'region', 'quotationNumber', 'sequenceNumber', 'status', 'updatedAt'])
@@ -346,21 +573,31 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // =========================================================================
+    // HOSPITALS (Preserves Existing Records, Enforces RBAC Region & Role)
+    // =========================================================================
     match /hospitals/{hospitalId} {
-      allow get: if isValidId(hospitalId) && isVerifiedGmail() && (isAdmin() || resource == null || existing().ownerUid == request.auth.uid);
-      allow list: if isVerifiedGmail() && (isAdmin() || resource.data.ownerUid == request.auth.uid);
+      allow get: if isValidId(hospitalId) && isActiveRbacUser() && (
+        isSuperAdmin() || resource == null || matchesMyThaiRegion(existing().region)
+      );
+      allow list: if isActiveRbacUser() && (
+        isSuperAdmin() || matchesMyThaiRegion(existing().region)
+      );
 
       allow create: if isValidId(hospitalId) &&
-        isVerifiedGmail() &&
+        isActiveRbacUser() &&
+        canWriteRegionData() &&
         isValidHospitalRecord(incoming(), hospitalId) &&
         incoming().ownerUid == request.auth.uid &&
-        incoming().ownerEmail.lower() == request.auth.token.email.lower() &&
+        matchesMyThaiRegion(incoming().region) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
       allow update: if isValidId(hospitalId) &&
-        isVerifiedGmail() &&
-        (existing().ownerUid == request.auth.uid || isAdmin()) &&
+        isActiveRbacUser() &&
+        canWriteRegionData() &&
+        matchesMyThaiRegion(existing().region) &&
+        matchesMyThaiRegion(incoming().region) &&
         isValidHospitalRecord(incoming(), hospitalId) &&
         incoming().id == existing().id &&
         incoming().ownerUid == existing().ownerUid &&
@@ -385,7 +622,10 @@ service cloud.firestore {
           'monthlyBillings', 'auditLogs', 'updatedAt'
         ]);
 
-      allow delete: if isValidId(hospitalId) && isVerifiedGmail() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow delete: if isValidId(hospitalId) &&
+        isActiveRbacUser() &&
+        canDeleteRegionData() &&
+        matchesMyThaiRegion(existing().region);
     }
 
     match /admins/{adminId} {

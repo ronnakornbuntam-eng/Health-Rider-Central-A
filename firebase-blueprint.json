@@ -1,38 +1,61 @@
 {
   "entities": {
     "UserAccessProfile": {
-      "title": "User Access Profile",
-      "description": "Authenticated Gmail user profile and chosen regional access scope for Health Rider Center.",
+      "title": "User Access Profile (RBAC)",
+      "description": "Authenticated Firebase user profile with role, team region, and account status for Health Rider RBAC.",
       "type": "object",
       "properties": {
         "uid": {
           "type": "string",
-          "description": "Firebase Auth UID matching the document owner.",
+          "description": "Optional Firebase Auth UID matching document ID.",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
-        "email": {
+        "name": {
           "type": "string",
-          "format": "email",
-          "description": "Verified Gmail address ending with @gmail.com.",
-          "maxLength": 160,
-          "pattern": "^[^@]+@gmail\\.com$"
-        },
-        "displayName": {
-          "type": "string",
-          "description": "Display name from Google Account.",
+          "description": "Full display name of the staff member.",
           "minLength": 1,
           "maxLength": 120
         },
+        "displayName": {
+          "type": "string",
+          "description": "Optional legacy display name field.",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "User email address.",
+          "maxLength": 160,
+          "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+        },
+        "role": {
+          "type": "string",
+          "description": "Assigned RBAC role.",
+          "enum": ["super_admin", "regional_admin", "regional_user", "viewer"],
+          "maxLength": 32
+        },
+        "region": {
+          "type": "string",
+          "description": "Assigned regional team.",
+          "enum": ["central", "north", "isan", "south"],
+          "maxLength": 24
+        },
+        "status": {
+          "type": "string",
+          "description": "Account activation status controlling login and Firestore access.",
+          "enum": ["active", "inactive"],
+          "maxLength": 16
+        },
         "photoURL": {
           "type": "string",
-          "description": "Optional profile avatar URL from Google Account.",
+          "description": "Optional profile avatar URL.",
           "maxLength": 500
         },
         "regionScope": {
           "type": "string",
-          "description": "Selected regional workspace scope for the user.",
+          "description": "Optional legacy Thai regional scope.",
           "enum": [
             "all",
             "ภาคกลาง",
@@ -53,20 +76,164 @@
           "type": "string",
           "format": "date-time",
           "description": "Server last update timestamp."
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the user's most recent successful login (nullable before first login)."
         }
       },
       "required": [
-        "uid",
+        "name",
         "email",
-        "displayName",
-        "regionScope",
+        "role",
+        "region",
+        "status",
         "createdAt",
         "updatedAt"
       ]
     },
+    "ActivityLog": {
+      "title": "RBAC Activity Log",
+      "description": "Immutable audit record tracking authentication and data mutation events scoped by region.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "module": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "targetId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "region": {
+          "type": "string",
+          "enum": ["central", "north", "isan", "south", "all"],
+          "maxLength": 24
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "userName",
+        "action",
+        "module",
+        "targetId",
+        "region",
+        "timestamp"
+      ]
+    },
+    "RegistrationRequest": {
+      "title": "First-Time Registration Request",
+      "description": "Self-submitted account request awaiting Super Admin approval before system access is granted. Passwords are never stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160,
+          "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 30
+        },
+        "employeeId": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "requestedRegion": {
+          "type": "string",
+          "enum": ["central", "north", "isan", "south"],
+          "maxLength": 24
+        },
+        "approvedRegion": {
+          "type": "string",
+          "enum": ["central", "north", "isan", "south"],
+          "maxLength": 24
+        },
+        "role": {
+          "type": "string",
+          "enum": ["super_admin", "regional_admin", "regional_user", "viewer"],
+          "maxLength": 32
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"],
+          "maxLength": 16
+        },
+        "rejectionReason": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "reviewedBy": {
+          "type": "string",
+          "maxLength": 160
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "email",
+        "phone",
+        "employeeId",
+        "requestedRegion",
+        "approvedRegion",
+        "role",
+        "status",
+        "rejectionReason",
+        "createdAt",
+        "reviewedAt",
+        "reviewedBy"
+      ]
+    },
     "QuotationRequest": {
       "title": "Quotation Approval Request",
-      "description": "Quotation request submitted by regional AM requiring Central Admin approval before PDF download is unlocked.",
+      "description": "Quotation request submitted by regional staff requiring Super Admin approval before PDF download is unlocked.",
       "type": "object",
       "properties": {
         "id": {
@@ -176,7 +343,7 @@
     },
     "HospitalContractRecord": {
       "title": "Hospital Contract Record",
-      "description": "Master hospital contract record imported from Excel or managed by Central Admin, persisted across sessions in Firestore.",
+      "description": "Master hospital contract record persisted in Firestore with regional RBAC isolation.",
       "type": "object",
       "properties": {
         "id": {
@@ -196,35 +363,13 @@
           "format": "email",
           "maxLength": 160
         },
-        "hcode": {
-          "type": "string",
-          "maxLength": 40
-        },
-        "cusCode": {
-          "type": "string",
-          "maxLength": 60
-        },
-        "contractNumber": {
-          "type": "string",
-          "maxLength": 80
-        },
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 200
-        },
-        "hospitalType": {
-          "type": "string",
-          "maxLength": 60
-        },
-        "healthDistrict": {
-          "type": "string",
-          "maxLength": 60
-        },
-        "contractCategory": {
-          "type": "string",
-          "maxLength": 120
-        },
+        "hcode": { "type": "string", "maxLength": 40 },
+        "cusCode": { "type": "string", "maxLength": 60 },
+        "contractNumber": { "type": "string", "maxLength": 80 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "hospitalType": { "type": "string", "maxLength": 60 },
+        "healthDistrict": { "type": "string", "maxLength": 60 },
+        "contractCategory": { "type": "string", "maxLength": 120 },
         "contractBillingType": {
           "type": "string",
           "enum": ["annual_budget", "monthly_billing"],
@@ -240,42 +385,19 @@
           "enum": ["contract", "po", "memo"],
           "maxLength": 20
         },
-        "contractStartDate": {
-          "type": "string",
-          "maxLength": 40
-        },
-        "contractExpiryDate": {
-          "type": "string",
-          "maxLength": 40
-        },
-        "contractDuration": {
-          "type": "string",
-          "maxLength": 60
-        },
-        "daysUntilExpiry": {
-          "type": "number"
-        },
-        "contractStatus": {
-          "type": "string",
-          "maxLength": 60
-        },
+        "contractStartDate": { "type": "string", "maxLength": 40 },
+        "contractExpiryDate": { "type": "string", "maxLength": 40 },
+        "contractDuration": { "type": "string", "maxLength": 60 },
+        "daysUntilExpiry": { "type": "number" },
+        "contractStatus": { "type": "string", "maxLength": 60 },
         "serviceUsageStatus": {
           "type": "string",
           "enum": ["active", "cancelled"],
           "maxLength": 20
         },
-        "cancelledDate": {
-          "type": "string",
-          "maxLength": 40
-        },
-        "cancelledReason": {
-          "type": "string",
-          "maxLength": 300
-        },
-        "province": {
-          "type": "string",
-          "maxLength": 80
-        },
+        "cancelledDate": { "type": "string", "maxLength": 40 },
+        "cancelledReason": { "type": "string", "maxLength": 300 },
+        "province": { "type": "string", "maxLength": 80 },
         "region": {
           "type": "string",
           "enum": [
@@ -288,122 +410,43 @@
           ],
           "maxLength": 40
         },
-        "address": {
-          "type": "object"
-        },
-        "hospitalPhone": {
-          "type": "string",
-          "maxLength": 60
-        },
-        "hospitalDirector": {
-          "type": "string",
-          "maxLength": 120
-        },
-        "hospitalCoordinator": {
-          "type": "string",
-          "maxLength": 120
-        },
-        "totalBudget": {
-          "type": "number"
-        },
-        "spentBudget": {
-          "type": "number"
-        },
-        "remainingBudget": {
-          "type": "number"
-        },
-        "spentPercent": {
-          "type": "number"
-        },
-        "poAmount": {
-          "type": "number"
-        },
-        "dailyBurnRate": {
-          "type": "number"
-        },
-        "estimatedRunoutDays": {
-          "type": "number"
-        },
-        "amName": {
-          "type": "string",
-          "maxLength": 120
-        },
-        "amPhone": {
-          "type": "string",
-          "maxLength": 60
-        },
-        "amEmail": {
-          "type": "string",
-          "maxLength": 160
-        },
+        "address": { "type": "object" },
+        "hospitalPhone": { "type": "string", "maxLength": 60 },
+        "hospitalDirector": { "type": "string", "maxLength": 120 },
+        "hospitalCoordinator": { "type": "string", "maxLength": 120 },
+        "totalBudget": { "type": "number" },
+        "spentBudget": { "type": "number" },
+        "remainingBudget": { "type": "number" },
+        "spentPercent": { "type": "number" },
+        "poAmount": { "type": "number" },
+        "dailyBurnRate": { "type": "number" },
+        "estimatedRunoutDays": { "type": "number" },
+        "amName": { "type": "string", "maxLength": 120 },
+        "amPhone": { "type": "string", "maxLength": 60 },
+        "amEmail": { "type": "string", "maxLength": 160 },
         "statusRisk": {
           "type": "string",
           "enum": ["critical", "warning", "normal", "over_budget"],
           "maxLength": 24
         },
-        "legalStatus": {
-          "type": "string",
-          "maxLength": 80
-        },
-        "stampDutyStatus": {
-          "type": "string",
-          "maxLength": 80
-        },
-        "monthlyTransactions": {
-          "type": "number"
-        },
-        "lastUpdated": {
-          "type": "string",
-          "maxLength": 80
-        },
-        "hasPendingChanges": {
-          "type": "boolean"
-        },
-        "pendingChangeId": {
-          "type": "string",
-          "maxLength": 128
-        },
-        "alertType": {
-          "type": "string",
-          "maxLength": 80
-        },
-        "alertDescription": {
-          "type": "string",
-          "maxLength": 400
-        },
-        "systemRecommendation": {
-          "type": "string",
-          "maxLength": 400
-        },
-        "documents": {
-          "type": "object"
-        },
-        "attachedFiles": {
-          "type": "array"
-        },
-        "hasBankGuarantee": {
-          "type": "boolean"
-        },
-        "bankGuarantee": {
-          "type": "object"
-        },
-        "monthlyBillings": {
-          "type": "array"
-        },
-        "stampPaymentEvidence": {
-          "type": "object"
-        },
-        "auditLogs": {
-          "type": "array"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "legalStatus": { "type": "string", "maxLength": 80 },
+        "stampDutyStatus": { "type": "string", "maxLength": 80 },
+        "monthlyTransactions": { "type": "number" },
+        "lastUpdated": { "type": "string", "maxLength": 80 },
+        "hasPendingChanges": { "type": "boolean" },
+        "pendingChangeId": { "type": "string", "maxLength": 128 },
+        "alertType": { "type": "string", "maxLength": 80 },
+        "alertDescription": { "type": "string", "maxLength": 400 },
+        "systemRecommendation": { "type": "string", "maxLength": 400 },
+        "documents": { "type": "object" },
+        "attachedFiles": { "type": "array" },
+        "hasBankGuarantee": { "type": "boolean" },
+        "bankGuarantee": { "type": "object" },
+        "monthlyBillings": { "type": "array" },
+        "stampPaymentEvidence": { "type": "object" },
+        "auditLogs": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "id",
@@ -449,22 +492,24 @@
   },
   "firestore": {
     "/users/{userId}": {
-      "schema": {
-        "$ref": "#/entities/UserAccessProfile"
-      },
-      "description": "Stores verified Gmail user profiles and their selected regional access scope, strictly isolated per owner or central admin."
+      "schema": { "$ref": "#/entities/UserAccessProfile" },
+      "description": "RBAC user profiles provisioned by Super Admin. Enforces role, region team, and active/inactive account status."
+    },
+    "/activity_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Immutable RBAC audit trail recording logins, user management changes, and hospital/contract/PO mutations."
+    },
+    "/registration_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/RegistrationRequest" },
+      "description": "First-time registration requests submitted by new staff awaiting Super Admin approval."
     },
     "/quotations/{quotationId}": {
-      "schema": {
-        "$ref": "#/entities/QuotationRequest"
-      },
-      "description": "Stores quotation requests submitted by regional AMs and central approval records controlling PDF download unlock."
+      "schema": { "$ref": "#/entities/QuotationRequest" },
+      "description": "Quotation approval requests scoped by regional team and approved exclusively by Super Admin."
     },
     "/hospitals/{hospitalId}": {
-      "schema": {
-        "$ref": "#/entities/HospitalContractRecord"
-      },
-      "description": "Stores master hospital contract records imported from Excel or created/updated by Admin and persisted across sessions."
+      "schema": { "$ref": "#/entities/HospitalContractRecord" },
+      "description": "Master hospital contract records scoped by regional team and protected by RBAC security rules."
     }
   }
 }

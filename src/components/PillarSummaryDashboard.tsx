@@ -18,7 +18,11 @@ import {
   HospitalContract,
   PendingChangeRequest,
   RoleConfig,
-  formatTableHospitalName
+  formatTableHospitalName,
+  isHospitalActiveOnSystem,
+  hasHospitalPo,
+  hasHospitalContractNo,
+  hasValidDocNumber,
 } from '../data/contractsData';
 import { ViewType } from './Sidebar';
 
@@ -105,7 +109,7 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
     let statusExpiring = 0;
     let statusExpired = 0;
     let statusPending = 0;
-    let statusDraft = 0;
+    let statusNonActive = 0;
 
     // 2. Budget & Monthly Billing
     let totalBudget = 0;
@@ -195,11 +199,19 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
       else if (h.hospitalType.includes('ทั่วไป')) generalCount++;
       else communityCount++;
 
-      if (h.contractStatus === 'มีผลบังคับใช้ (Active)') statusActive++;
-      else if (h.contractStatus === 'ใกล้หมดอายุ' || h.daysUntilExpiry <= 60) statusExpiring++;
-      else if (h.contractStatus === 'สิ้นสุดสัญญา' || h.contractStatus === 'ยกเลิกบริการ' || h.daysUntilExpiry <= 0) statusExpired++;
-      else if (h.contractStatus === 'รอตรวจสอบ') statusPending++;
-      else statusDraft++;
+      const isActiveOnSystem = isHospitalActiveOnSystem(h);
+      if (!isActiveOnSystem) {
+        if (h.contractStatus === 'ยกเลิกบริการ') statusExpired++;
+        else statusNonActive++;
+      } else if (h.contractStatus === 'สิ้นสุดสัญญา' || h.daysUntilExpiry <= 0) {
+        statusExpired++;
+      } else if (h.contractStatus === 'ใกล้หมดอายุ' || h.daysUntilExpiry <= 60) {
+        statusExpiring++;
+      } else if (h.contractStatus === 'รอตรวจสอบ' || h.contractStatus === 'ร่างสัญญา') {
+        statusPending++;
+      } else {
+        statusActive++;
+      }
 
       if (!isMonthly) {
         annualBudgetHospCount++;
@@ -225,10 +237,10 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
         });
       }
 
-      if (h.documents?.po?.docNumber && h.documents.po.docNumber !== '-') hasPoCount++;
-      if (h.documents?.qt?.docNumber && h.documents.qt.docNumber !== '-') hasQtCount++;
-      if (h.documents?.tor?.docNumber && h.documents.tor.docNumber !== '-') hasTorCount++;
-      if (h.documents?.contractAgreement?.contractNumber && h.documents.contractAgreement.contractNumber !== '-') {
+      if (hasHospitalPo(h)) hasPoCount++;
+      if (hasValidDocNumber(h.documents?.qt?.docNumber)) hasQtCount++;
+      if (hasValidDocNumber(h.documents?.tor?.docNumber)) hasTorCount++;
+      if (hasHospitalContractNo(h)) {
         hasContractDocCount++;
       }
 
@@ -327,7 +339,7 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
       statusExpiring,
       statusExpired,
       statusPending,
-      statusDraft,
+      statusNonActive,
       totalBudget,
       spentBudget,
       remainingBudget,
@@ -622,30 +634,30 @@ export const PillarSummaryDashboard: React.FC<PillarSummaryDashboardProps> = ({
 
             {/* Column 2: สถานะอายุสัญญา */}
             <div className="space-y-3">
-              <h3 className="text-xs font-bold text-slate-800">สถานะความพร้อมและอายุสัญญา</h3>
+              <h3 className="text-xs font-bold text-slate-800">สถานะขึ้นระบบและอายุสัญญา</h3>
               <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg text-xs">
                 <div className="flex items-center justify-between px-3.5 py-2.5">
-                  <span className="text-slate-700 font-medium">มีผลบังคับใช้ปกติ (Active)</span>
+                  <span className="text-slate-700 font-medium">Active (ขึ้นระบบปกติ)</span>
                   <span className="font-mono font-bold text-emerald-700 tabular-nums">
                     {metrics.statusActive.toLocaleString()} แห่ง
                   </span>
                 </div>
                 <div className="flex items-center justify-between px-3.5 py-2.5">
-                  <span className="text-slate-700 font-medium">ใกล้หมดอายุ (&le; 60 วัน)</span>
+                  <span className="text-slate-700 font-medium">Active (ใกล้หมดอายุ &le; 60 วัน)</span>
                   <span className="font-mono font-bold text-amber-700 tabular-nums">
                     {metrics.statusExpiring.toLocaleString()} แห่ง
                   </span>
                 </div>
                 <div className="flex items-center justify-between px-3.5 py-2.5">
-                  <span className="text-slate-700 font-medium">สิ้นสุดสัญญาแล้ว</span>
+                  <span className="text-slate-700 font-medium">สิ้นสุดสัญญา / ยกเลิกบริการ</span>
                   <span className="font-mono font-bold text-rose-700 tabular-nums">
                     {metrics.statusExpired.toLocaleString()} แห่ง
                   </span>
                 </div>
                 <div className="flex items-center justify-between px-3.5 py-2.5">
-                  <span className="text-slate-700 font-medium">รอตรวจสอบ / ร่างสัญญา</span>
+                  <span className="text-slate-700 font-medium">Non-Active (ยังไม่ขึ้นระบบ) / รอตรวจ</span>
                   <span className="font-mono font-bold text-slate-700 tabular-nums">
-                    {(metrics.statusPending + metrics.statusDraft).toLocaleString()} แห่ง
+                    {(metrics.statusNonActive + metrics.statusPending).toLocaleString()} แห่ง
                   </span>
                 </div>
               </div>

@@ -1,4 +1,4 @@
-import { PDFDocument, PDFFont, rgb } from 'pdf-lib';
+import { PDFDocument, PDFFont, PageSizes, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -7,8 +7,23 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 export const TEMPLATE_PDF_URL =
   './assets/aistudio/___________HealthRider________________QT69-1180_7d1eb5ca.pdf';
-const REGULAR_FONT_URL = './fonts/NotoLoopedThai-Regular.ttf';
-const BOLD_FONT_URL = './fonts/NotoLoopedThai-Bold.ttf';
+// Sarabun includes complete Thai + Latin + Digits + punctuation glyphs (unlike Thai-only subsets)
+const REGULAR_FONT_URL = './fonts/Sarabun-Regular.ttf';
+const BOLD_FONT_URL = './fonts/Sarabun-Bold.ttf';
+
+export const A4_PAGE_SIZE = {
+  width: PageSizes.A4[0], // 595.28 pt (210 mm)
+  height: PageSizes.A4[1], // 841.89 pt (297 mm)
+  widthMm: 210,
+  heightMm: 297,
+} as const;
+
+export const PT_TO_MM = 25.4 / 72;
+
+export const DEFAULT_TEMPLATE_SIZE = {
+  width: 1525.54,
+  height: 2159.08,
+} as const;
 
 export type VatConditionMode = 'exempt' | 'vat7' | 'custom';
 
@@ -48,6 +63,395 @@ export interface QuotationFormData {
 
 export const DEFAULT_CENTRAL_PREPARER = 'ชัยวัฒน์ โฉมศรี';
 export const DEFAULT_CENTRAL_APPROVER = 'คุณภาณุพล นฤสิงห์สำราญ';
+
+// ============================================================================
+// DECLARATIVE PDF OVERLAY FIELD COORDINATE MAP (in Template Units)
+// All coordinates are automatically projected onto exact A4 (595.28 x 841.89 pt)
+// without modifying the original PDF background structure.
+// ============================================================================
+
+export type OverlayFieldKey =
+  | 'agencyName'
+  | 'hospitalName'
+  | 'hospitalAddress'
+  | 'quotationNumber'
+  | 'issueDate'
+  | 'amName'
+  | 'amPhone'
+  | 'amEmail'
+  | 'unitName'
+  | 'serviceName'
+  | 'serviceVolumeText'
+  | 'servicePeriodText'
+  | 'deliveryMethodText'
+  | 'contractTypeText'
+  | 'quantity'
+  | 'unitPrice'
+  | 'lineTotal'
+  | 'thaiBahtText'
+  | 'subtotal'
+  | 'grandTotal'
+  | 'centralPreparerName'
+  | 'centralApproverName';
+
+export interface OverlayMaskRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  fill: 'white' | 'shade';
+}
+
+export interface OverlayFieldConfig {
+  key: OverlayFieldKey;
+  label: string;
+  group: 'header_left' | 'header_right' | 'table' | 'summary' | 'signatory';
+  /** Anchor X in template coordinate space (left edge, center X, or right edge per `align`) */
+  x: number;
+  /** Text baseline Y in template coordinate space (origin bottom-left) */
+  y: number;
+  maxWidth: number;
+  fontSize: number;
+  minFontSize: number;
+  align: 'left' | 'center' | 'right';
+  weight: 'regular' | 'bold';
+  maskRect?: OverlayMaskRect;
+}
+
+export type OverlayFieldOffsets = Partial<Record<OverlayFieldKey, { dx: number; dy: number }>>;
+
+export const QUOTATION_OVERLAY_FIELDS: Record<OverlayFieldKey, OverlayFieldConfig> = {
+  // --- Top Details Box (Left: Recipient / Hospital / Address) ---
+  agencyName: {
+    key: 'agencyName',
+    label: 'เรียน (หน่วยงาน)',
+    group: 'header_left',
+    x: 267.76,
+    y: 1692.24,
+    maxWidth: 795,
+    fontSize: 18.15,
+    minFontSize: 12.5,
+    align: 'left',
+    weight: 'bold',
+    maskRect: { x: 265, y: 1685.5, width: 806, height: 26.5, fill: 'white' },
+  },
+  hospitalName: {
+    key: 'hospitalName',
+    label: 'ถึง (โรงพยาบาล)',
+    group: 'header_left',
+    x: 267.76,
+    y: 1663.31,
+    maxWidth: 795,
+    fontSize: 18.15,
+    minFontSize: 12.5,
+    align: 'left',
+    weight: 'bold',
+    maskRect: { x: 265, y: 1656.5, width: 806, height: 26.5, fill: 'white' },
+  },
+  hospitalAddress: {
+    key: 'hospitalAddress',
+    label: 'ที่อยู่โรงพยาบาล',
+    group: 'header_left',
+    x: 267.76,
+    y: 1637.5,
+    maxWidth: 795,
+    fontSize: 17.5,
+    minFontSize: 11.5,
+    align: 'left',
+    weight: 'regular',
+    maskRect: { x: 265.2, y: 1625.2, width: 806, height: 29.2, fill: 'white' },
+  },
+
+  // --- Top Details Box (Right: Document No / Date / Account Manager) ---
+  quotationNumber: {
+    key: 'quotationNumber',
+    label: 'เลขที่ใบเสนอราคา',
+    group: 'header_right',
+    x: 1173.78,
+    y: 1692.85,
+    maxWidth: 234,
+    fontSize: 18.15,
+    minFontSize: 12,
+    align: 'left',
+    weight: 'regular',
+    maskRect: { x: 1171.2, y: 1685.5, width: 243, height: 26.5, fill: 'white' },
+  },
+  issueDate: {
+    key: 'issueDate',
+    label: 'วันที่ออกเอกสาร',
+    group: 'header_right',
+    x: 1173.78,
+    y: 1663.31,
+    maxWidth: 234,
+    fontSize: 17.5,
+    minFontSize: 11.5,
+    align: 'left',
+    weight: 'regular',
+    maskRect: { x: 1171.2, y: 1656.5, width: 243, height: 26.5, fill: 'white' },
+  },
+  amName: {
+    key: 'amName',
+    label: 'ผู้แทนขาย (AM)',
+    group: 'header_right',
+    x: 1173.78,
+    y: 1634.98,
+    maxWidth: 234,
+    fontSize: 18.15,
+    minFontSize: 11.5,
+    align: 'left',
+    weight: 'regular',
+    maskRect: { x: 1171.2, y: 1627.5, width: 243, height: 26.5, fill: 'white' },
+  },
+  amPhone: {
+    key: 'amPhone',
+    label: 'เบอร์โทร (AM)',
+    group: 'header_right',
+    x: 1173.78,
+    y: 1603.91,
+    maxWidth: 234,
+    fontSize: 18.15,
+    minFontSize: 12,
+    align: 'left',
+    weight: 'regular',
+    maskRect: { x: 1171.2, y: 1596.5, width: 243, height: 26.5, fill: 'white' },
+  },
+  amEmail: {
+    key: 'amEmail',
+    label: 'อีเมล (AM)',
+    group: 'header_right',
+    x: 1173.78,
+    y: 1574.98,
+    maxWidth: 234,
+    fontSize: 18.15,
+    minFontSize: 11,
+    align: 'left',
+    weight: 'regular',
+    maskRect: { x: 1171.2, y: 1568, width: 243, height: 26, fill: 'white' },
+  },
+
+  // --- Line Items Table ---
+  unitName: {
+    key: 'unitName',
+    label: 'หน่วยนับ (หัวตาราง)',
+    group: 'table',
+    x: 1074.21 + 96.03 / 2,
+    y: 1503.5,
+    maxWidth: 86,
+    fontSize: 17.5,
+    minFontSize: 11,
+    align: 'center',
+    weight: 'bold',
+    maskRect: { x: 1076, y: 1500, width: 92, height: 23, fill: 'shade' },
+  },
+  serviceName: {
+    key: 'serviceName',
+    label: 'ชื่อรายการบริการ',
+    group: 'table',
+    x: 267.76,
+    y: 1478.98,
+    maxWidth: 795,
+    fontSize: 18.15,
+    minFontSize: 12.5,
+    align: 'left',
+    weight: 'bold',
+    maskRect: { x: 266, y: 1472, width: 805, height: 24, fill: 'white' },
+  },
+  serviceVolumeText: {
+    key: 'serviceVolumeText',
+    label: 'ปริมาณการให้บริการ',
+    group: 'table',
+    x: 712.14,
+    y: 1455.27,
+    maxWidth: 355,
+    fontSize: 18.15,
+    minFontSize: 11.5,
+    align: 'left',
+    weight: 'regular',
+    maskRect: { x: 708, y: 1448, width: 363, height: 23, fill: 'white' },
+  },
+  servicePeriodText: {
+    key: 'servicePeriodText',
+    label: 'ระยะเวลาให้บริการ',
+    group: 'table',
+    x: 712.14,
+    y: 1432.5,
+    maxWidth: 355,
+    fontSize: 18.15,
+    minFontSize: 11.5,
+    align: 'left',
+    weight: 'regular',
+    maskRect: { x: 708, y: 1425, width: 363, height: 23, fill: 'white' },
+  },
+  deliveryMethodText: {
+    key: 'deliveryMethodText',
+    label: 'รูปแบบการจัดส่ง',
+    group: 'table',
+    x: 712.14,
+    y: 1409.73,
+    maxWidth: 355,
+    fontSize: 18.15,
+    minFontSize: 11.5,
+    align: 'left',
+    weight: 'regular',
+    maskRect: { x: 708, y: 1402, width: 363, height: 23, fill: 'white' },
+  },
+  contractTypeText: {
+    key: 'contractTypeText',
+    label: 'รูปแบบใบสั่งจ้าง/สัญญา',
+    group: 'table',
+    x: 712.14,
+    y: 1386.96,
+    maxWidth: 355,
+    fontSize: 18.15,
+    minFontSize: 11.5,
+    align: 'left',
+    weight: 'regular',
+    maskRect: { x: 708, y: 1380, width: 363, height: 22, fill: 'white' },
+  },
+  quantity: {
+    key: 'quantity',
+    label: 'จำนวน',
+    group: 'table',
+    x: 1170.24 - 9.14,
+    y: 1478.98,
+    maxWidth: 84,
+    fontSize: 18.15,
+    minFontSize: 11.5,
+    align: 'right',
+    weight: 'regular',
+    maskRect: { x: 1076, y: 1470, width: 92, height: 26, fill: 'white' },
+  },
+  unitPrice: {
+    key: 'unitPrice',
+    label: 'ราคาต่อหน่วย',
+    group: 'table',
+    x: 1277.34 - 9.24,
+    y: 1478.98,
+    maxWidth: 94,
+    fontSize: 18.15,
+    minFontSize: 11.5,
+    align: 'right',
+    weight: 'regular',
+    maskRect: { x: 1172, y: 1470, width: 103, height: 26, fill: 'white' },
+  },
+  lineTotal: {
+    key: 'lineTotal',
+    label: 'จำนวนเงิน (แถวรายการ)',
+    group: 'table',
+    x: 1416.44 - 9.24,
+    y: 1478.98,
+    maxWidth: 124,
+    fontSize: 18.15,
+    minFontSize: 11.5,
+    align: 'right',
+    weight: 'regular',
+    maskRect: { x: 1279, y: 1470, width: 135, height: 26, fill: 'white' },
+  },
+
+  // --- Summary & Totals Section ---
+  thaiBahtText: {
+    key: 'thaiBahtText',
+    label: 'จำนวนเงิน (ตัวอักษรไทย)',
+    group: 'summary',
+    x: 264.22 + 809.99 / 2,
+    y: 1051.53,
+    maxWidth: 780,
+    fontSize: 20.5,
+    minFontSize: 12.5,
+    align: 'center',
+    weight: 'bold',
+    maskRect: { x: 267, y: 1007, width: 804, height: 104, fill: 'shade' },
+  },
+  subtotal: {
+    key: 'subtotal',
+    label: 'รวมเงิน',
+    group: 'summary',
+    x: 1416.44 - 9.24,
+    y: 1088.45,
+    maxWidth: 124,
+    fontSize: 18.15,
+    minFontSize: 11.5,
+    align: 'right',
+    weight: 'regular',
+    maskRect: { x: 1279, y: 1079, width: 135, height: 32, fill: 'white' },
+  },
+  grandTotal: {
+    key: 'grandTotal',
+    label: 'จำนวนเงินทั้งสิ้น',
+    group: 'summary',
+    x: 1416.44 - 9.24,
+    y: 1014.6,
+    maxWidth: 124,
+    fontSize: 20,
+    minFontSize: 12,
+    align: 'right',
+    weight: 'bold',
+    maskRect: { x: 1279, y: 1005.5, width: 135, height: 32, fill: 'shade' },
+  },
+
+  // --- Central Signatories ---
+  centralPreparerName: {
+    key: 'centralPreparerName',
+    label: 'ผู้จัดทำ (ส่วนกลาง)',
+    group: 'signatory',
+    x: 708.6 + 365.61 / 2,
+    y: 370.2,
+    maxWidth: 340,
+    fontSize: 18.15,
+    minFontSize: 12,
+    align: 'center',
+    weight: 'regular',
+    maskRect: { x: 711, y: 364, width: 361, height: 24, fill: 'white' },
+  },
+  centralApproverName: {
+    key: 'centralApproverName',
+    label: 'ผู้อนุมัติ (ส่วนกลาง)',
+    group: 'signatory',
+    x: 1074.21 + 342.23 / 2,
+    y: 370.2,
+    maxWidth: 320,
+    fontSize: 18.15,
+    minFontSize: 12,
+    align: 'center',
+    weight: 'regular',
+    maskRect: { x: 1077, y: 364, width: 337, height: 24, fill: 'white' },
+  },
+};
+
+export const QUOTATION_OVERLAY_FIELD_LIST: OverlayFieldConfig[] = Object.values(
+  QUOTATION_OVERLAY_FIELDS
+);
+
+export function computeA4FitTransform(srcWidth: number, srcHeight: number) {
+  const scale = Math.min(A4_PAGE_SIZE.width / srcWidth, A4_PAGE_SIZE.height / srcHeight);
+  const drawWidth = srcWidth * scale;
+  const drawHeight = srcHeight * scale;
+  const offsetX = (A4_PAGE_SIZE.width - drawWidth) / 2;
+  const offsetY = (A4_PAGE_SIZE.height - drawHeight) / 2;
+  return { scale, drawWidth, drawHeight, offsetX, offsetY };
+}
+
+export function getOverlayFieldA4Position(
+  fieldKey: OverlayFieldKey,
+  offsets?: OverlayFieldOffsets,
+  srcSize: { width: number; height: number } = DEFAULT_TEMPLATE_SIZE
+) {
+  const cfg = QUOTATION_OVERLAY_FIELDS[fieldKey];
+  const { scale, offsetX, offsetY } = computeA4FitTransform(srcSize.width, srcSize.height);
+  const extra = offsets?.[fieldKey];
+  const xPt = offsetX + cfg.x * scale + (extra?.dx || 0);
+  const yPt = offsetY + cfg.y * scale + (extra?.dy || 0);
+  return {
+    xPt: Math.round(xPt * 10) / 10,
+    yPt: Math.round(yPt * 10) / 10,
+    xMm: Math.round(xPt * PT_TO_MM * 10) / 10,
+    yMm: Math.round(yPt * PT_TO_MM * 10) / 10,
+    fontSizePt: Math.round(cfg.fontSize * scale * 10) / 10,
+    align: cfg.align,
+    weight: cfg.weight,
+    label: cfg.label,
+  };
+}
 
 export function getNextQuotationSequence(existingSequences: number[]): {
   sequenceNumber: number;
@@ -162,9 +566,10 @@ export function computeQuotationPricing(
   let subtotalNum = Math.round(qtyNum * unitPriceNum * 100) / 100;
   if (data.manualSubtotalEnabled) {
     const manualRaw = parseSafeNumber(data.manualSubtotal);
-    subtotalNum = Number.isFinite(manualRaw) && manualRaw >= 0
-      ? Math.round(manualRaw * 100) / 100
-      : 0;
+    subtotalNum =
+      Number.isFinite(manualRaw) && manualRaw >= 0
+        ? Math.round(manualRaw * 100) / 100
+        : 0;
   }
 
   const vatNum = 0;
@@ -276,7 +681,6 @@ export function validateQuotationData(data: QuotationFormData): {
 } {
   const errors: QuotationValidationErrors = {};
 
-  // Required text fields
   if (!data.hospitalName.trim()) {
     errors.hospitalName = 'กรุณากรอกชื่อโรงพยาบาล';
   } else if (data.hospitalName.trim().length > 120) {
@@ -324,7 +728,6 @@ export function validateQuotationData(data: QuotationFormData): {
     errors.unitName = 'หน่วยนับยาวเกิน 16 ตัวอักษร อาจล้นหัวตาราง';
   }
 
-  // Numeric & Pricing checks
   const qty = parseSafeNumber(data.quantity);
   if (!Number.isFinite(qty) || qty <= 0) {
     errors.quantity = 'จำนวนต้องเป็นตัวเลขมากกว่า 0';
@@ -342,7 +745,6 @@ export function validateQuotationData(data: QuotationFormData): {
     }
   }
 
-  // Account Manager validation
   if (!data.amName.trim()) {
     errors.amName = 'กรุณากรอกชื่อผู้รับผิดชอบ (Account Manager)';
   } else if (data.amName.trim().length > 45) {
@@ -370,6 +772,18 @@ export function validateQuotationData(data: QuotationFormData): {
   };
 }
 
+/**
+ * Normalize Thai text for consistent glyph shaping & PDF ToUnicode extraction:
+ * - NFC canonical composition
+ * - Decompose sara-am (U+0E33) -> nikhahit (U+0E4D) + sara-aa (U+0E32) so OpenType GSUB
+ *   stacks tone marks cleanly above nikhahit (e.g. น้ำ, อำ, จำ, ทำ) with zero floating glyphs.
+ */
+export function normalizeThaiForPdf(text: string): string {
+  return String(text || '')
+    .normalize('NFC')
+    .replace(/\u0E33/g, '\u0E4D\u0E32');
+}
+
 // Cache template PDF & fonts in memory for ultra-fast real-time preview generation
 let cachedAssetsPromise: Promise<{
   templateBytes: ArrayBuffer;
@@ -385,11 +799,11 @@ async function loadTemplateAssets() {
         return res.arrayBuffer();
       }),
       fetch(REGULAR_FONT_URL).then((res) => {
-        if (!res.ok) throw new Error('ไม่สามารถโหลดฟอนต์ภาษาไทย (Regular) ได้');
+        if (!res.ok) throw new Error('ไม่สามารถโหลดฟอนต์ภาษาไทย (Sarabun Regular) ได้');
         return res.arrayBuffer();
       }),
       fetch(BOLD_FONT_URL).then((res) => {
-        if (!res.ok) throw new Error('ไม่สามารถโหลดฟอนต์ภาษาไทย (Bold) ได้');
+        if (!res.ok) throw new Error('ไม่สามารถโหลดฟอนต์ภาษาไทย (Sarabun Bold) ได้');
         return res.arrayBuffer();
       }),
     ]).then(([templateBytes, regularFontBytes, boldFontBytes]) => ({
@@ -406,12 +820,13 @@ function fitTextFontSize(
   font: PDFFont,
   maxWidth: number,
   preferredSize: number,
-  minSize: number = 11
+  minSize: number = 4
 ): number {
-  if (!text) return preferredSize;
+  const clean = normalizeThaiForPdf(text);
+  if (!clean) return preferredSize;
   let size = preferredSize;
-  while (size > minSize && font.widthOfTextAtSize(text, size) > maxWidth) {
-    size -= 0.5;
+  while (size > minSize && font.widthOfTextAtSize(clean, size) > maxWidth) {
+    size -= 0.25;
   }
   return size;
 }
@@ -425,14 +840,20 @@ function wrapThaiText(
 ): string[] {
   const normalized = text.replace(/\s+/g, ' ').trim();
   if (!normalized) return [];
-  if (font.widthOfTextAtSize(normalized, fontSize) <= maxWidth) {
+  if (font.widthOfTextAtSize(normalizeThaiForPdf(normalized), fontSize) <= maxWidth) {
     return [normalized];
   }
 
-  // Segment using Thai word boundaries when supported by browser
   let tokens: string[] = [];
   if (typeof Intl !== 'undefined' && 'Segmenter' in Intl) {
-    const SegmenterClass = (Intl as unknown as { Segmenter: new (locale: string, opts: { granularity: string }) => { segment: (s: string) => Iterable<{ segment: string }> } }).Segmenter;
+    const SegmenterClass = (
+      Intl as unknown as {
+        Segmenter: new (
+          locale: string,
+          opts: { granularity: string }
+        ) => { segment: (s: string) => Iterable<{ segment: string }> };
+      }
+    ).Segmenter;
     const segmenter = new SegmenterClass('th', { granularity: 'word' });
     for (const part of segmenter.segment(normalized)) {
       tokens.push(part.segment);
@@ -446,17 +867,16 @@ function wrapThaiText(
 
   for (const token of tokens) {
     const candidate = current + token;
-    if (font.widthOfTextAtSize(candidate.trimEnd(), fontSize) <= maxWidth) {
+    if (font.widthOfTextAtSize(normalizeThaiForPdf(candidate.trimEnd()), fontSize) <= maxWidth) {
       current = candidate;
     } else {
       if (current.trim()) {
         lines.push(current.trim());
         current = token.trimStart();
       } else {
-        // Token itself is wider than maxWidth, split by character
         let slice = '';
         for (const ch of token) {
-          if (font.widthOfTextAtSize(slice + ch, fontSize) <= maxWidth) {
+          if (font.widthOfTextAtSize(normalizeThaiForPdf(slice + ch), fontSize) <= maxWidth) {
             slice += ch;
           } else {
             if (slice) lines.push(slice);
@@ -467,7 +887,6 @@ function wrapThaiText(
       }
 
       if (lines.length === maxLines - 1) {
-        // Gather remaining into final line and let caller shrink or fit
         break;
       }
     }
@@ -487,115 +906,256 @@ export interface QuotationPdfRenderOptions {
   isApproved?: boolean;
   centralPreparerName?: string;
   centralApproverName?: string;
+  /** Optional custom original PDF background uploaded by user (keeps structure untouched) */
+  customTemplateBytes?: ArrayBuffer | Uint8Array | null;
+  /** Mask sample text baked into the built-in template PDF (disable for blank templates) */
+  maskTemplateSampleText?: boolean;
+  /** Optional fine X/Y calibration offsets per field (in A4 pt) */
+  fieldOffsets?: OverlayFieldOffsets;
+  /** Preview-only visual coordinate boxes (NEVER enable when downloading final PDF) */
+  showFieldGuides?: boolean;
 }
 
+/**
+ * Generates an exact **A4 (595.28 × 841.89 pt)** Quotation PDF using **PDF Overlay**:
+ * 1. Creates a fresh A4 PDF document.
+ * 2. Embeds page 1 of the original PDF template as an immutable vector background (`embedPdf`).
+ * 3. Embeds full Thai + Latin + Digit fonts (`Sarabun-Regular` & `Sarabun-Bold`, subsetted).
+ * 4. Projects every field from `QUOTATION_OVERLAY_FIELDS` to exact X/Y coordinates on A4.
+ */
 export async function generateQuotationPdfBytes(
   data: QuotationFormData,
   options: QuotationPdfRenderOptions = {}
 ): Promise<Uint8Array> {
   const { templateBytes, regularFontBytes, boldFontBytes } = await loadTemplateAssets();
+  const bgSourceBytes = options.customTemplateBytes ?? templateBytes;
+  const maskEnabled = options.maskTemplateSampleText ?? true;
 
-  const pdfDoc = await PDFDocument.load(templateBytes);
+  // Create fresh A4 PDF without mutating the original template structure
+  const pdfDoc = await PDFDocument.create();
   pdfDoc.registerFontkit(fontkit);
 
-  const regularFont = await pdfDoc.embedFont(regularFontBytes);
-  const boldFont = await pdfDoc.embedFont(boldFontBytes);
+  pdfDoc.setTitle(`ใบเสนอราคา ${data.quotationNumber.trim() || 'Quotation'}`);
+  pdfDoc.setSubject('Health Rider Quotation (A4 PDF Overlay)');
+  pdfDoc.setCreator('Health Rider Contract Center');
+  pdfDoc.setProducer('pdf-lib + @pdf-lib/fontkit (Sarabun Embedded Thai)');
 
-  const page = pdfDoc.getPage(0);
+  // Embed original template page 1 untouched as a vector XObject background
+  const [backgroundPage] = await pdfDoc.embedPdf(bgSourceBytes, [0]);
+
+  // Always preserve standard A4 paper size (595.28 x 841.89 pt / 210 x 297 mm)
+  const page = pdfDoc.addPage([A4_PAGE_SIZE.width, A4_PAGE_SIZE.height]);
+  const { scale, drawWidth, drawHeight, offsetX, offsetY } = computeA4FitTransform(
+    backgroundPage.width,
+    backgroundPage.height
+  );
+
+  // Place untouched original PDF background scaled proportionally to fit A4
+  page.drawPage(backgroundPage, {
+    x: offsetX,
+    y: offsetY,
+    width: drawWidth,
+    height: drawHeight,
+  });
+
+  // Coordinate projection helpers (if user uploads a template with different dimensions,
+  // map relative to our canonical template box dimensions so overlay stays aligned!)
+  const coordScaleX = backgroundPage.width / DEFAULT_TEMPLATE_SIZE.width;
+  const coordScaleY = backgroundPage.height / DEFAULT_TEMPLATE_SIZE.height;
+  const toA4X = (tx: number) => offsetX + tx * coordScaleX * scale;
+  const toA4Y = (ty: number) => offsetY + ty * coordScaleY * scale;
+  const toA4W = (tw: number) => tw * coordScaleX * scale;
+  const toA4H = (th: number) => th * coordScaleY * scale;
+  const toA4Size = (ts: number) => ts * ((coordScaleX + coordScaleY) / 2) * scale;
+
+  // Embed subsetted Thai + Latin + Digit fonts so Thai vowels & tone marks never break
+  const regularFont = await pdfDoc.embedFont(regularFontBytes, { subset: true });
+  const boldFont = await pdfDoc.embedFont(boldFontBytes, { subset: true });
+
   const WHITE = rgb(1, 1, 1);
   // Exact gray shading extracted from original PDF stream (`0.906 0.902 0.902 rg`)
   const TEMPLATE_SHADE = rgb(0.906, 0.902, 0.902);
   const TEXT_DARK = rgb(0.05, 0.06, 0.08);
   const TEXT_MUTED = rgb(0.42, 0.46, 0.52);
+  const GUIDE_COLOR = rgb(0.06, 0.46, 0.43);
+
+  const maskArea = (rect: OverlayMaskRect) => {
+    if (!maskEnabled) return;
+    page.drawRectangle({
+      x: toA4X(rect.x),
+      y: toA4Y(rect.y),
+      width: toA4W(rect.width),
+      height: toA4H(rect.height),
+      color: rect.fill === 'shade' ? TEMPLATE_SHADE : WHITE,
+    });
+  };
+
+  const drawGuide = (cfg: OverlayFieldConfig, dxPt: number, dyPt: number) => {
+    if (!options.showFieldGuides) return;
+    if (cfg.maskRect) {
+      page.drawRectangle({
+        x: toA4X(cfg.maskRect.x) + dxPt,
+        y: toA4Y(cfg.maskRect.y) + dyPt,
+        width: toA4W(cfg.maskRect.width),
+        height: toA4H(cfg.maskRect.height),
+        borderColor: GUIDE_COLOR,
+        borderWidth: 0.5,
+        borderDashArray: [2, 2],
+        color: GUIDE_COLOR,
+        opacity: 0.06,
+        borderOpacity: 0.75,
+      });
+    }
+    const anchorX = toA4X(cfg.x) + dxPt;
+    const anchorY = toA4Y(cfg.y) + dyPt;
+    page.drawCircle({
+      x: anchorX,
+      y: anchorY,
+      size: 1.5,
+      color: rgb(0.85, 0.15, 0.25),
+    });
+    const tag = `${Math.round(anchorX)},${Math.round(anchorY)}`;
+    page.drawText(normalizeThaiForPdf(tag), {
+      x: Math.min(A4_PAGE_SIZE.width - 30, Math.max(4, anchorX + 2)),
+      y: Math.min(A4_PAGE_SIZE.height - 8, anchorY + 2),
+      size: 4.5,
+      font: regularFont,
+      color: GUIDE_COLOR,
+    });
+  };
+
+  const drawFieldText = (
+    key: OverlayFieldKey,
+    rawText: string,
+    extra?: { color?: ReturnType<typeof rgb>; skipMask?: boolean; yOverride?: number; fontSizeOverride?: number }
+  ) => {
+    const cfg = QUOTATION_OVERLAY_FIELDS[key];
+    const offset = options.fieldOffsets?.[key];
+    const dxPt = offset?.dx || 0;
+    const dyPt = offset?.dy || 0;
+
+    if (!extra?.skipMask && cfg.maskRect) {
+      maskArea(cfg.maskRect);
+    }
+
+    drawGuide(cfg, dxPt, dyPt);
+
+    const trimmed = String(rawText || '').trim();
+    if (!trimmed) return;
+
+    const font = cfg.weight === 'bold' ? boldFont : regularFont;
+    const maxWidthPt = toA4W(cfg.maxWidth);
+    const preferredSizePt = toA4Size(extra?.fontSizeOverride ?? cfg.fontSize);
+    const minSizePt = toA4Size(cfg.minFontSize);
+
+    const fitSize = fitTextFontSize(trimmed, font, maxWidthPt, preferredSizePt, minSizePt);
+    const pdfText = normalizeThaiForPdf(trimmed);
+    const textWidth = font.widthOfTextAtSize(pdfText, fitSize);
+
+    const baseAnchorX = toA4X(cfg.x) + dxPt;
+    const drawX =
+      cfg.align === 'center'
+        ? baseAnchorX - textWidth / 2
+        : cfg.align === 'right'
+        ? baseAnchorX - textWidth
+        : baseAnchorX;
+    const drawY = toA4Y(extra?.yOverride ?? cfg.y) + dyPt;
+
+    page.drawText(pdfText, {
+      x: drawX,
+      y: drawY,
+      size: fitSize,
+      font,
+      color: extra?.color ?? TEXT_DARK,
+    });
+  };
 
   const pricing = computeQuotationPricing(data);
 
   // =========================================================================
   // 1. TOP DETAILS BOX (Left side: Recipient / Hospital / Address)
   // =========================================================================
+  drawFieldText('agencyName', data.agencyName);
+  drawFieldText('hospitalName', data.hospitalName);
 
-  // Row 1: เรียน (y = 1692.24) - Clear value area inside borders [265..1072, y: 1682..1711]
-  page.drawRectangle({ x: 265, y: 1682, width: 806, height: 29, color: WHITE });
-  const agencyText = data.agencyName.trim();
-  if (agencyText) {
-    const agencySize = fitTextFontSize(agencyText, boldFont, 795, 18.15, 13);
-    page.drawText(agencyText, {
-      x: 267.76,
-      y: 1692.24,
-      size: agencySize,
-      font: boldFont,
-      color: TEXT_DARK,
-    });
-  }
+  // Address supports clean 1-line or 2-line Thai word wrap within the address box
+  {
+    const cfg = QUOTATION_OVERLAY_FIELDS.hospitalAddress;
+    const offset = options.fieldOffsets?.hospitalAddress;
+    const dxPt = offset?.dx || 0;
+    const dyPt = offset?.dy || 0;
+    if (cfg.maskRect) maskArea(cfg.maskRect);
+    drawGuide(cfg, dxPt, dyPt);
 
-  // Row 2: ถึง (y = 1663.31) - Clear value area inside [265..1072, y: 1654..1681]
-  page.drawRectangle({ x: 265, y: 1654, width: 806, height: 27, color: WHITE });
-  const hospitalText = data.hospitalName.trim();
-  if (hospitalText) {
-    const hospSize = fitTextFontSize(hospitalText, boldFont, 795, 18.15, 13);
-    page.drawText(hospitalText, {
-      x: 267.76,
-      y: 1663.31,
-      size: hospSize,
-      font: boldFont,
-      color: TEXT_DARK,
-    });
-  }
+    const addrBase = data.hospitalAddress.trim();
+    const taxPart = data.hospitalTaxId.trim()
+      ? `เลขประจำตัวผู้เสียภาษี ${data.hospitalTaxId.trim()}`
+      : '';
+    const combinedAddress = addrBase && taxPart ? `${addrBase} (${taxPart})` : addrBase || taxPart;
 
-  // Row 3: ที่อยู่ (+ เลขประจำตัวผู้เสียภาษี ถ้ามี) - Clear inside [265..1072, y: 1618..1653]
-  page.drawRectangle({ x: 265, y: 1618, width: 806, height: 35, color: WHITE });
-  const addrBase = data.hospitalAddress.trim();
-  const taxPart = data.hospitalTaxId.trim()
-    ? `เลขประจำตัวผู้เสียภาษี ${data.hospitalTaxId.trim()}`
-    : '';
-  const combinedAddress = addrBase && taxPart ? `${addrBase} (${taxPart})` : addrBase || taxPart;
+    if (combinedAddress) {
+      const maxWidthPt = toA4W(cfg.maxWidth);
+      const singleSizePt = toA4Size(17.5);
+      const singleWidth = regularFont.widthOfTextAtSize(
+        normalizeThaiForPdf(combinedAddress),
+        singleSizePt
+      );
 
-  if (combinedAddress) {
-    const singleLineWidth = regularFont.widthOfTextAtSize(combinedAddress, 18.15);
-    if (singleLineWidth <= 795) {
-      page.drawText(combinedAddress, {
-        x: 267.76,
-        y: 1636.5,
-        size: 18.15,
-        font: regularFont,
-        color: TEXT_DARK,
-      });
-    } else if (addrBase && taxPart && regularFont.widthOfTextAtSize(addrBase, 16.5) <= 795) {
-      // Clean 2-line split: line 1 address, line 2 tax ID
-      page.drawText(addrBase, {
-        x: 267.76,
-        y: 1639.5,
-        size: 16.5,
-        font: regularFont,
-        color: TEXT_DARK,
-      });
-      page.drawText(taxPart, {
-        x: 267.76,
-        y: 1621.5,
-        size: 15,
-        font: regularFont,
-        color: TEXT_DARK,
-      });
-    } else {
-      const wrapped = wrapThaiText(combinedAddress, regularFont, 16, 795, 2);
-      if (wrapped[0]) {
-        page.drawText(wrapped[0], {
-          x: 267.76,
-          y: wrapped.length > 1 ? 1639.5 : 1636.5,
-          size: 16,
+      if (singleWidth <= maxWidthPt) {
+        page.drawText(normalizeThaiForPdf(combinedAddress), {
+          x: toA4X(cfg.x) + dxPt,
+          y: toA4Y(1636.5) + dyPt,
+          size: singleSizePt,
           font: regularFont,
           color: TEXT_DARK,
         });
-      }
-      if (wrapped[1]) {
-        const line2Size = fitTextFontSize(wrapped[1], regularFont, 795, 16, 11.5);
-        page.drawText(wrapped[1], {
-          x: 267.76,
-          y: 1621.5,
-          size: line2Size,
+      } else if (
+        addrBase &&
+        taxPart &&
+        regularFont.widthOfTextAtSize(normalizeThaiForPdf(addrBase), toA4Size(13.5)) <= maxWidthPt
+      ) {
+        page.drawText(normalizeThaiForPdf(addrBase), {
+          x: toA4X(cfg.x) + dxPt,
+          y: toA4Y(1640.5) + dyPt,
+          size: toA4Size(13.5),
           font: regularFont,
           color: TEXT_DARK,
         });
+        page.drawText(normalizeThaiForPdf(taxPart), {
+          x: toA4X(cfg.x) + dxPt,
+          y: toA4Y(1627.5) + dyPt,
+          size: toA4Size(12.5),
+          font: regularFont,
+          color: TEXT_DARK,
+        });
+      } else {
+        const lineSizePt = toA4Size(13.2);
+        const wrapped = wrapThaiText(combinedAddress, regularFont, lineSizePt, maxWidthPt, 2);
+        if (wrapped[0]) {
+          page.drawText(normalizeThaiForPdf(wrapped[0]), {
+            x: toA4X(cfg.x) + dxPt,
+            y: toA4Y(wrapped.length > 1 ? 1640.5 : 1636.5) + dyPt,
+            size: lineSizePt,
+            font: regularFont,
+            color: TEXT_DARK,
+          });
+        }
+        if (wrapped[1]) {
+          const line2SizePt = fitTextFontSize(
+            wrapped[1],
+            regularFont,
+            maxWidthPt,
+            lineSizePt,
+            toA4Size(10.5)
+          );
+          page.drawText(normalizeThaiForPdf(wrapped[1]), {
+            x: toA4X(cfg.x) + dxPt,
+            y: toA4Y(1627.5) + dyPt,
+            size: line2SizePt,
+            font: regularFont,
+            color: TEXT_DARK,
+          });
+        }
       }
     }
   }
@@ -603,210 +1163,43 @@ export async function generateQuotationPdfBytes(
   // =========================================================================
   // 2. TOP DETAILS BOX (Right side: Document No, Date, Account Manager)
   // =========================================================================
-
-  // เลขที่ (y = 1692.85) - inside [1171..1414, y: 1685..1711]
-  page.drawRectangle({ x: 1171, y: 1685, width: 243, height: 26, color: WHITE });
-  if (data.quotationNumber.trim()) {
-    const qtSize = fitTextFontSize(data.quotationNumber.trim(), regularFont, 234, 18.15, 12);
-    page.drawText(data.quotationNumber.trim(), {
-      x: 1173.78,
-      y: 1692.85,
-      size: qtSize,
-      font: regularFont,
-      color: TEXT_DARK,
-    });
-  }
-
-  // วันที่ (y = 1663.31) - inside [1171..1414, y: 1656..1683]
-  page.drawRectangle({ x: 1171, y: 1656, width: 243, height: 27, color: WHITE });
-  if (data.issueDate.trim()) {
-    const dateSize = fitTextFontSize(data.issueDate.trim(), regularFont, 234, 17.5, 11.5);
-    page.drawText(data.issueDate.trim(), {
-      x: 1173.78,
-      y: 1663.31,
-      size: dateSize,
-      font: regularFont,
-      color: TEXT_DARK,
-    });
-  }
-
-  // ผู้แทนขาย (y = 1634.98) - inside [1171..1414, y: 1627..1654]
-  page.drawRectangle({ x: 1171, y: 1627, width: 243, height: 27, color: WHITE });
-  if (data.amName.trim()) {
-    const amSize = fitTextFontSize(data.amName.trim(), regularFont, 234, 18.15, 11.5);
-    page.drawText(data.amName.trim(), {
-      x: 1173.78,
-      y: 1634.98,
-      size: amSize,
-      font: regularFont,
-      color: TEXT_DARK,
-    });
-  }
-
-  // เบอร์โทร (y = 1603.91) - inside [1171..1414, y: 1596..1623]
-  page.drawRectangle({ x: 1171, y: 1596, width: 243, height: 27, color: WHITE });
-  if (data.amPhone.trim()) {
-    const phoneSize = fitTextFontSize(data.amPhone.trim(), regularFont, 234, 18.15, 12);
-    page.drawText(data.amPhone.trim(), {
-      x: 1173.78,
-      y: 1603.91,
-      size: phoneSize,
-      font: regularFont,
-      color: TEXT_DARK,
-    });
-  }
-
-  // อีเมล (y = 1574.98) - inside [1171..1414, y: 1568..1594]
-  page.drawRectangle({ x: 1171, y: 1568, width: 243, height: 26, color: WHITE });
-  if (data.amEmail.trim()) {
-    const emailSize = fitTextFontSize(data.amEmail.trim(), regularFont, 234, 18.15, 11);
-    page.drawText(data.amEmail.trim(), {
-      x: 1173.78,
-      y: 1574.98,
-      size: emailSize,
-      font: regularFont,
-      color: TEXT_DARK,
-    });
-  }
+  drawFieldText('quotationNumber', data.quotationNumber);
+  drawFieldText('issueDate', data.issueDate);
+  drawFieldText('amName', data.amName);
+  drawFieldText('amPhone', data.amPhone);
+  drawFieldText('amEmail', data.amEmail);
 
   // =========================================================================
   // 3. LINE ITEMS TABLE HEADER UNIT & ITEM ROW
   // =========================================================================
+  drawFieldText('unitName', `(${data.unitName.trim() || 'ธุรกรรม'})`);
+  drawFieldText('serviceName', data.serviceName);
+  drawFieldText('serviceVolumeText', data.serviceVolumeText);
+  drawFieldText('servicePeriodText', data.servicePeriodText);
+  drawFieldText('deliveryMethodText', data.deliveryMethodText);
+  drawFieldText('contractTypeText', data.contractTypeText);
 
-  // Unit Header `(หน่วยนับ)` inside shaded header box [1076..1168, y: 1500..1523]
-  page.drawRectangle({ x: 1076, y: 1500, width: 92, height: 23, color: TEMPLATE_SHADE });
-  const unitLabel = `(${data.unitName.trim() || 'ธุรกรรม'})`;
-  const unitSize = fitTextFontSize(unitLabel, boldFont, 86, 17.5, 11);
-  const unitW = boldFont.widthOfTextAtSize(unitLabel, unitSize);
-  page.drawText(unitLabel, {
-    x: 1074.21 + (96.03 - unitW) / 2,
-    y: 1503.5,
-    size: unitSize,
-    font: boldFont,
-    color: TEXT_DARK,
-  });
-
-  // Service Name (y = 1478.98) inside [266..1072, y: 1472..1496]
-  page.drawRectangle({ x: 266, y: 1472, width: 805, height: 24, color: WHITE });
-  if (data.serviceName.trim()) {
-    const svcSize = fitTextFontSize(data.serviceName.trim(), boldFont, 795, 18.15, 12.5);
-    page.drawText(data.serviceName.trim(), {
-      x: 267.76,
-      y: 1478.98,
-      size: svcSize,
-      font: boldFont,
-      color: TEXT_DARK,
-    });
+  // Mask optional extra budget note row embedded in original PDF template
+  if (maskEnabled) {
+    maskArea({ x: 270, y: 1350, width: 800, height: 24, fill: 'white' });
   }
 
-  // Sub-row values at x = 712.14 (right column of item description)
-  // Mask [708..1072, y: 1380..1471] for the 4 detail value lines
-  page.drawRectangle({ x: 708, y: 1380, width: 363, height: 91, color: WHITE });
-  const subDetails: Array<{ text: string; y: number }> = [
-    { text: data.serviceVolumeText.trim(), y: 1455.27 },
-    { text: data.servicePeriodText.trim(), y: 1432.5 },
-    { text: data.deliveryMethodText.trim(), y: 1409.73 },
-    { text: data.contractTypeText.trim(), y: 1386.96 },
-  ];
-  for (const row of subDetails) {
-    if (!row.text) continue;
-    const sz = fitTextFontSize(row.text, regularFont, 355, 18.15, 11.5);
-    page.drawText(row.text, {
-      x: 712.14,
-      y: row.y,
-      size: sz,
-      font: regularFont,
-      color: TEXT_DARK,
-    });
+  drawFieldText('quantity', formatQuantityDisplay(pricing.qtyNum));
+  drawFieldText('unitPrice', formatThaiCurrency(pricing.unitPriceNum));
+  drawFieldText('lineTotal', formatThaiCurrency(pricing.subtotalNum));
+
+  // =========================================================================
+  // 4. SUMMARY & TOTALS SECTION
+  // =========================================================================
+  drawFieldText('thaiBahtText', pricing.thaiBahtText);
+  drawFieldText('subtotal', formatThaiCurrency(pricing.subtotalNum));
+
+  // VAT Cell (ภาษีมูลค่าเพิ่ม — ยกเว้นภาษีมูลค่าเพิ่มตามต้นฉบับ)
+  if (maskEnabled) {
+    maskArea({ x: 1279, y: 1042, width: 135, height: 32, fill: 'white' });
   }
 
-  // Mask optional budget row area in PDF template
-  page.drawRectangle({ x: 270, y: 1350, width: 800, height: 24, color: WHITE });
-
-  // Quantity Cell (Col 3: x 1074.21..1170.24, y 1478.98)
-  page.drawRectangle({ x: 1076, y: 1470, width: 92, height: 26, color: WHITE });
-  const qtyStr = formatQuantityDisplay(pricing.qtyNum);
-  const qtySize = fitTextFontSize(qtyStr, regularFont, 84, 18.15, 11.5);
-  const qtyW = regularFont.widthOfTextAtSize(qtyStr, qtySize);
-  page.drawText(qtyStr, {
-    x: 1170.24 - 9.14 - qtyW,
-    y: 1478.98,
-    size: qtySize,
-    font: regularFont,
-    color: TEXT_DARK,
-  });
-
-  // Unit Price Cell (Col 4: x 1170.24..1277.34, y 1478.98)
-  page.drawRectangle({ x: 1172, y: 1470, width: 103, height: 26, color: WHITE });
-  const unitPriceStr = formatThaiCurrency(pricing.unitPriceNum);
-  const upSize = fitTextFontSize(unitPriceStr, regularFont, 94, 18.15, 11.5);
-  const upW = regularFont.widthOfTextAtSize(unitPriceStr, upSize);
-  page.drawText(unitPriceStr, {
-    x: 1277.34 - 9.24 - upW,
-    y: 1478.98,
-    size: upSize,
-    font: regularFont,
-    color: TEXT_DARK,
-  });
-
-  // Line Total Cell (Col 5: x 1277.34..1416.44, y 1478.98)
-  page.drawRectangle({ x: 1279, y: 1470, width: 135, height: 26, color: WHITE });
-  const lineTotalStr = formatThaiCurrency(pricing.subtotalNum);
-  const ltSize = fitTextFontSize(lineTotalStr, regularFont, 124, 18.15, 11.5);
-  const ltW = regularFont.widthOfTextAtSize(lineTotalStr, ltSize);
-  page.drawText(lineTotalStr, {
-    x: 1416.44 - 9.24 - ltW,
-    y: 1478.98,
-    size: ltSize,
-    font: regularFont,
-    color: TEXT_DARK,
-  });
-
-  // =========================================================================
-  // 4. SUMMARY & TOTALS SECTION (y: 1003.68 .. 1113.55)
-  // =========================================================================
-
-  // Thai Baht Words Box (x: 264.69..1074.21, y: 1003.68..1113.55) - Shaded gray
-  page.drawRectangle({ x: 267, y: 1007, width: 804, height: 104, color: TEMPLATE_SHADE });
-  const bahtText = pricing.thaiBahtText;
-  const bahtSize = fitTextFontSize(bahtText, boldFont, 780, 20, 12.5);
-  const bahtW = boldFont.widthOfTextAtSize(bahtText, bahtSize);
-  page.drawText(bahtText, {
-    x: 264.22 + (809.99 - bahtW) / 2,
-    y: 1051.53,
-    size: bahtSize,
-    font: boldFont,
-    color: TEXT_DARK,
-  });
-
-  // Subtotal Cell (รวมเงิน, y: 1076.91..1113.55, white)
-  page.drawRectangle({ x: 1279, y: 1079, width: 135, height: 32, color: WHITE });
-  const subStr = formatThaiCurrency(pricing.subtotalNum);
-  const subSize = fitTextFontSize(subStr, regularFont, 124, 18.15, 11.5);
-  const subW = regularFont.widthOfTextAtSize(subStr, subSize);
-  page.drawText(subStr, {
-    x: 1416.44 - 9.24 - subW,
-    y: 1088.45,
-    size: subSize,
-    font: regularFont,
-    color: TEXT_DARK,
-  });
-
-  // VAT Cell (ภาษีมูลค่าเพิ่ม, y: 1040.3..1076.91, white — ยกเว้นภาษีมูลค่าเพิ่มตามต้นฉบับ)
-  page.drawRectangle({ x: 1279, y: 1042, width: 135, height: 32, color: WHITE });
-
-  // Grand Total Cell (จำนวนเงินทั้งสิ้น, y: 1003.68..1040.3, shaded gray)
-  page.drawRectangle({ x: 1279, y: 1005.5, width: 135, height: 32, color: TEMPLATE_SHADE });
-  const grandStr = formatThaiCurrency(pricing.grandTotalNum);
-  const grandSize = fitTextFontSize(grandStr, boldFont, 124, 20, 12);
-  const grandW = boldFont.widthOfTextAtSize(grandStr, grandSize);
-  page.drawText(grandStr, {
-    x: 1416.44 - 9.24 - grandW,
-    y: 1014.6,
-    size: grandSize,
-    font: boldFont,
-    color: TEXT_DARK,
-  });
+  drawFieldText('grandTotal', formatThaiCurrency(pricing.grandTotalNum));
 
   // =========================================================================
   // 5. CENTRAL SIGNATORY GATING (ผู้จัดทำ & ผู้อนุมัติ จากส่วนกลางเท่านั้น)
@@ -815,83 +1208,95 @@ export async function generateQuotationPdfBytes(
   const approverName = (options.centralApproverName || DEFAULT_CENTRAL_APPROVER).trim();
 
   if (!options.isApproved) {
-    // Before Central Admin approval: hide Central signatures & show pending approval notice
-    page.drawRectangle({ x: 711, y: 393, width: 361, height: 110, color: WHITE });
-    page.drawRectangle({ x: 1077, y: 393, width: 337, height: 110, color: WHITE });
-    page.drawRectangle({ x: 711, y: 364, width: 361, height: 24, color: WHITE });
-    page.drawRectangle({ x: 1077, y: 364, width: 337, height: 24, color: WHITE });
+    // Before Central Admin approval: mask Central signature artwork & show pending notice
+    if (maskEnabled) {
+      maskArea({ x: 711, y: 393, width: 361, height: 110, fill: 'white' });
+      maskArea({ x: 1077, y: 393, width: 337, height: 110, fill: 'white' });
+    }
 
-    const pendingSigLabel = 'รอส่วนกลางลงนามอนุมัติ';
-    const pendingW = regularFont.widthOfTextAtSize(pendingSigLabel, 15);
+    const pendingSigLabel = normalizeThaiForPdf('รอส่วนกลางลงนามอนุมัติ');
+    const pendingSizePt = toA4Size(15);
+    const pendingW = regularFont.widthOfTextAtSize(pendingSigLabel, pendingSizePt);
     page.drawText(pendingSigLabel, {
-      x: 708.6 + (365.61 - pendingW) / 2,
-      y: 444,
-      size: 15,
+      x: toA4X(708.6 + 365.61 / 2) - pendingW / 2,
+      y: toA4Y(444),
+      size: pendingSizePt,
       font: regularFont,
       color: TEXT_MUTED,
     });
     page.drawText(pendingSigLabel, {
-      x: 1074.21 + (342.23 - pendingW) / 2,
-      y: 444,
-      size: 15,
+      x: toA4X(1074.21 + 342.23 / 2) - pendingW / 2,
+      y: toA4Y(444),
+      size: pendingSizePt,
       font: regularFont,
       color: TEXT_MUTED,
     });
 
-    const prepPreviewSize = fitTextFontSize(preparerName, regularFont, 340, 17, 12);
-    const prepPreviewW = regularFont.widthOfTextAtSize(preparerName, prepPreviewSize);
-    page.drawText(preparerName, {
-      x: 708.6 + (365.61 - prepPreviewW) / 2,
-      y: 370.2,
-      size: prepPreviewSize,
-      font: regularFont,
-      color: TEXT_MUTED,
-    });
-
-    const appPreviewSize = fitTextFontSize(approverName, regularFont, 320, 17, 12);
-    const appPreviewW = regularFont.widthOfTextAtSize(approverName, appPreviewSize);
-    page.drawText(approverName, {
-      x: 1074.21 + (342.23 - appPreviewW) / 2,
-      y: 370.2,
-      size: appPreviewSize,
-      font: regularFont,
-      color: TEXT_MUTED,
-    });
+    drawFieldText('centralPreparerName', preparerName, { color: TEXT_MUTED, fontSizeOverride: 17 });
+    drawFieldText('centralApproverName', approverName, { color: TEXT_MUTED, fontSizeOverride: 17 });
 
     // Subtle unapproved preview notice above the details table
-    const draftNotice = 'ตัวอย่างร่างเอกสาร — รอส่วนกลางกดอนุมัติ (Approve) ก่อนดาวน์โหลด';
-    const dnW = boldFont.widthOfTextAtSize(draftNotice, 16);
+    const draftNotice = normalizeThaiForPdf(
+      'ตัวอย่างร่างเอกสาร — รอส่วนกลางกดอนุมัติ (Approve) ก่อนดาวน์โหลด'
+    );
+    const draftSizePt = toA4Size(16);
+    const dnW = boldFont.widthOfTextAtSize(draftNotice, draftSizePt);
     page.drawText(draftNotice, {
-      x: 119.1 + (1297.8 - dnW) / 2,
-      y: 1756,
-      size: 16,
+      x: toA4X(119.1 + 1297.8 / 2) - dnW / 2,
+      y: toA4Y(1756),
+      size: draftSizePt,
       font: boldFont,
       color: rgb(0.75, 0.22, 0.17),
     });
   } else {
-    // Approved by Central: preserve original signature artwork & allow updated Central names if customized
+    // Approved by Central: preserve original signature artwork untouched & overlay custom names if changed
     if (preparerName && preparerName !== DEFAULT_CENTRAL_PREPARER) {
-      page.drawRectangle({ x: 711, y: 364, width: 361, height: 24, color: WHITE });
-      const prepSize = fitTextFontSize(preparerName, regularFont, 340, 18.15, 12);
-      const prepW = regularFont.widthOfTextAtSize(preparerName, prepSize);
-      page.drawText(preparerName, {
-        x: 708.6 + (365.61 - prepW) / 2,
-        y: 370.2,
-        size: prepSize,
+      drawFieldText('centralPreparerName', preparerName);
+    } else if (options.showFieldGuides) {
+      const cfg = QUOTATION_OVERLAY_FIELDS.centralPreparerName;
+      drawGuide(cfg, options.fieldOffsets?.centralPreparerName?.dx || 0, options.fieldOffsets?.centralPreparerName?.dy || 0);
+    }
+
+    if (approverName && approverName !== DEFAULT_CENTRAL_APPROVER) {
+      drawFieldText('centralApproverName', approverName);
+    } else if (options.showFieldGuides) {
+      const cfg = QUOTATION_OVERLAY_FIELDS.centralApproverName;
+      drawGuide(cfg, options.fieldOffsets?.centralApproverName?.dx || 0, options.fieldOffsets?.centralApproverName?.dy || 0);
+    }
+  }
+
+  // Optional subtle A4 ruler ticks in preview-only guide mode
+  if (options.showFieldGuides) {
+    for (let x = 50; x < A4_PAGE_SIZE.width; x += 50) {
+      page.drawLine({
+        start: { x, y: A4_PAGE_SIZE.height - 6 },
+        end: { x, y: A4_PAGE_SIZE.height },
+        thickness: 0.4,
+        color: GUIDE_COLOR,
+        opacity: 0.5,
+      });
+      page.drawText(String(x), {
+        x: x + 1,
+        y: A4_PAGE_SIZE.height - 7,
+        size: 4,
         font: regularFont,
-        color: TEXT_DARK,
+        color: GUIDE_COLOR,
       });
     }
-    if (approverName && approverName !== DEFAULT_CENTRAL_APPROVER) {
-      page.drawRectangle({ x: 1077, y: 364, width: 337, height: 24, color: WHITE });
-      const appSize = fitTextFontSize(approverName, regularFont, 320, 18.15, 12);
-      const appW = regularFont.widthOfTextAtSize(approverName, appSize);
-      page.drawText(approverName, {
-        x: 1074.21 + (342.23 - appW) / 2,
-        y: 370.2,
-        size: appSize,
+    for (let y = 50; y < A4_PAGE_SIZE.height; y += 50) {
+      page.drawLine({
+        start: { x: 0, y },
+        end: { x: 6, y },
+        thickness: 0.4,
+        color: GUIDE_COLOR,
+        opacity: 0.5,
+      });
+      page.drawText(String(y), {
+        x: 7,
+        y: y - 1.5,
+        size: 4,
         font: regularFont,
-        color: TEXT_DARK,
+        color: GUIDE_COLOR,
       });
     }
   }

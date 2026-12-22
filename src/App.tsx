@@ -27,9 +27,10 @@ import { FinanceBillingDashboard } from './components/FinanceBillingDashboard';
 import { ContractAnalyticsDashboard, AnalyticsTab } from './components/ContractAnalyticsDashboard';
 import { QuotationGeneratorDashboard } from './components/QuotationGeneratorDashboard';
 import { CentralRequestsHub } from './components/CentralRequestsHub';
+import { UserManagementDashboard } from './components/UserManagementDashboard';
+import { RegistrationApprovalDashboard } from './components/RegistrationApprovalDashboard';
 import {
   ROLES_CONFIG,
-  SELECTABLE_ROLES,
   RoleConfig,
   HospitalContract,
   AuditLogEntry,
@@ -37,21 +38,24 @@ import {
   INITIAL_PENDING_REQUESTS,
   DocumentDispatchRequest,
   INITIAL_DOCUMENT_REQUESTS,
-  RegionAccessScope,
-  getRoleForRegionScope,
-  getRegionScopeFromRole,
   enrichHospitalAnalytics,
 } from './data/contractsData';
-import { onAuthStateChanged } from 'firebase/auth';
+import { findMatchingHospitalIndex } from './utils/excelHospitalImport';
 import {
-  auth,
-  isGmailAccount,
-  loadUserRegionProfile,
-  saveUserRegionProfile,
+  RbacUserProfile,
+  AuthRegistrationGateState,
+  RegistrationRequestRecord,
+  buildRoleConfigFromRbac,
+  getRbacPermissions,
+} from './types/rbac';
+import {
+  getCurrentAuthorizedUser,
+  subscribeToAuthState,
   signOutUser,
   QuotationFirestoreRecord,
   subscribeQuotations,
   subscribeHospitals,
+  subscribeRegistrationRequests,
   saveHospitalsBatchToFirestore,
   saveSingleHospitalToFirestore,
   deleteAllHospitalsFromFirestore,
@@ -59,83 +63,60 @@ import {
   formatFirestoreErrorThai,
 } from './firebase';
 
-const STORAGE_KEY = 'healthrider_hospitals_data_v5';
 const PENDING_KEY = 'healthrider_pending_requests_v4';
 const DOC_REQUESTS_KEY = 'medicomm_doc_requests_v1';
 const AUTH_ROLE_KEY = 'healthrider_auth_role_v3';
 
 export default function App() {
-  // Login Gate: Require verified Gmail account via Firebase Auth
+  // Firebase Authentication & RBAC Profile Gate
   const [isAuthReady, setIsAuthReady] = useState<boolean>(false);
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
-  const [loggedInEmail, setLoggedInEmail] = useState<string>('');
-  const [loggedInDisplayName, setLoggedInDisplayName] = useState<string>('');
+  const [userProfile, setUserProfile] = useState<RbacUserProfile | null>(null);
+  const [authGateError, setAuthGateError] = useState<string | null>(null);
+  const [authGateState, setAuthGateState] = useState<AuthRegistrationGateState | null>(null);
+  const [registrationRequests, setRegistrationRequests] = useState<RegistrationRequestRecord[]>([]);
+  const [registrationsLoading, setRegistrationsLoading] = useState<boolean>(false);
+  const [registrationsError, setRegistrationsError] = useState<string | null>(null);
 
-  const [currentRole, setCurrentRole] = useState<RoleConfig>(() => {
-    try {
-      const savedRoleId = localStorage.getItem(AUTH_ROLE_KEY);
-      if (savedRoleId && SELECTABLE_ROLES.some((r) => r.id === savedRoleId)) {
-        return ROLES_CONFIG[savedRoleId as keyof typeof ROLES_CONFIG];
-      }
-    } catch {
-      // default
-    }
-    return ROLES_CONFIG.admin;
-  });
+  const isAuthenticated = Boolean(userProfile && userProfile.status === 'active');
+  const loggedInEmail = userProfile?.email || '';
+  const loggedInDisplayName = userProfile?.name || '';
+  const rbacPerms = userProfile ? getRbacPermissions(userProfile.role) : null;
 
-  const [currentView, setCurrentView] = useState<ViewType>(() =>
-    currentRole.isCentralAdmin ? 'central_inbox' : 'command'
+  const currentRole: RoleConfig = React.useMemo(
+    () => (userProfile ? buildRoleConfigFromRbac(userProfile) : ROLES_CONFIG.admin),
+    [userProfile]
   );
+
+  const [currentView, setCurrentView] = useState<ViewType>('command');
   const [analyticsInitialTab, setAnalyticsInitialTab] = useState<AnalyticsTab>('all');
   const [selectedFiscalYear, setSelectedFiscalYear] = useState<'2570'>('2570');
-  
-  // Initialize hospitals from localStorage (starts clean at 0 ready for Excel import)
-  const [hospitals, setHospitals] = useState<HospitalContract[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          return parsed.map((h: HospitalContract, idx: number) =>
-            enrichHospitalAnalytics(
-              {
-                ...h,
-                contractCategory: typeof h.contractCategory === 'string'
-                  ? h.contractCategory.replace(/Health Rider\s*/gi, '')
-                  : h.contractCategory,
-              },
-              idx
-            )
-          );
-        }
-      }
-    } catch (e) {
-      console.warn('Could not read hospitals from localStorage', e);
-    }
-    return [];
-  });
 
-  // Initialize pending change requests
+  // Hospitals load directly from IndexedDB via subscribeHospitals (zero localStorage quota issues)
+  const [hospitals, setHospitals] = useState<HospitalContract[]>([]);
+
+  // Initialize pending change requests (without legacy seed mock records)
   const [pendingRequests, setPendingRequests] = useState<PendingChangeRequest[]>(() => {
     try {
       const saved = localStorage.getItem(PENDING_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.map((req: PendingChangeRequest) => ({
-            ...req,
-            reviewNotes: typeof req.reviewNotes === 'string'
-              ? req.reviewNotes.replace(/Health Rider\s*/gi, '')
-              : req.reviewNotes,
-            proposedData: req.proposedData
-              ? {
-                  ...req.proposedData,
-                  contractCategory: typeof req.proposedData.contractCategory === 'string'
-                    ? req.proposedData.contractCategory.replace(/Health Rider\s*/gi, '')
-                    : req.proposedData.contractCategory,
-                }
-              : req.proposedData,
-          }));
+          return parsed
+            .filter((req: PendingChangeRequest) => !/^req-00[12]$/.test(req.id))
+            .map((req: PendingChangeRequest) => ({
+              ...req,
+              reviewNotes: typeof req.reviewNotes === 'string'
+                ? req.reviewNotes.replace(/Health Rider\s*/gi, '')
+                : req.reviewNotes,
+              proposedData: req.proposedData
+                ? {
+                    ...req.proposedData,
+                    contractCategory: typeof req.proposedData.contractCategory === 'string'
+                      ? req.proposedData.contractCategory.replace(/Health Rider\s*/gi, '')
+                      : req.proposedData.contractCategory,
+                  }
+                : req.proposedData,
+            }));
         }
       }
     } catch (e) {
@@ -157,13 +138,17 @@ export default function App() {
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState<boolean>(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(false);
 
-  // Document & Postal Dispatch Requests State
+  // Document & Postal Dispatch Requests State (without legacy seed mock records)
   const [documentRequests, setDocumentRequests] = useState<DocumentDispatchRequest[]>(() => {
     try {
       const saved = localStorage.getItem(DOC_REQUESTS_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.filter(
+            (req: DocumentDispatchRequest) => !/^doc-req-[1-4]$/.test(req.id)
+          );
+        }
       }
     } catch (e) {
       console.warn('Could not read document requests from localStorage', e);
@@ -192,24 +177,6 @@ export default function App() {
     hospitalsRef.current = hospitals;
   }, [hospitals]);
 
-  // Sync hospitals to localStorage only when compact enough to fit comfortably within browser quota
-  useEffect(() => {
-    try {
-      const serialized = JSON.stringify(hospitals);
-      if (serialized.length > 1_500_000) {
-        localStorage.removeItem(STORAGE_KEY);
-        return;
-      }
-      localStorage.setItem(STORAGE_KEY, serialized);
-    } catch {
-      try {
-        localStorage.removeItem(STORAGE_KEY);
-      } catch {
-        // Ignore storage cleanup errors when quota is full
-      }
-    }
-  }, [hospitals]);
-
   // Sync pending requests to localStorage
   useEffect(() => {
     try {
@@ -228,59 +195,49 @@ export default function App() {
     }
   }, [documentRequests]);
 
-  // Sync role to localStorage
+  // Persist session via Firebase Auth onAuthStateChanged & enforce RBAC status == 'active'
   useEffect(() => {
-    try {
-      localStorage.setItem(AUTH_ROLE_KEY, currentRole.id);
-    } catch (e) {
-      console.warn(e);
-    }
-  }, [currentRole]);
-
-  // Listen to Firebase Auth state & enforce @gmail.com
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (!firebaseUser) {
-        setIsAuthenticated(false);
-        setLoggedInEmail('');
-        setLoggedInDisplayName('');
-        setIsAuthReady(true);
-        return;
+    const unsub = subscribeToAuthState((profile, errMsg, gateState) => {
+      if (profile && profile.status === 'active') {
+        setUserProfile(profile);
+        setAuthGateError(null);
+        setAuthGateState(null);
+      } else {
+        setUserProfile(null);
+        setAuthGateError(errMsg || null);
+        setAuthGateState(gateState || null);
       }
-
-      const email = firebaseUser.email || '';
-      if (!isGmailAccount(email) || !firebaseUser.emailVerified) {
-        await signOutUser().catch(() => {});
-        setIsAuthenticated(false);
-        setLoggedInEmail('');
-        setLoggedInDisplayName('');
-        setIsAuthReady(true);
-        triggerToast('อนุญาตเฉพาะบัญชี @gmail.com ที่ยืนยันแล้วเท่านั้น');
-        return;
-      }
-
-      setLoggedInEmail(email);
-      setLoggedInDisplayName(firebaseUser.displayName || '');
-      setIsAuthenticated(true);
-
-      try {
-        const stored = await loadUserRegionProfile(firebaseUser.uid);
-        if (stored?.regionScope) {
-          setCurrentRole(getRoleForRegionScope(stored.regionScope));
-        }
-      } catch (err) {
-        console.warn('Could not load user region profile from Firestore', err);
-      } finally {
-        setIsAuthReady(true);
-      }
+      setIsAuthReady(true);
     });
-
-    return () => unsubscribe();
+    return () => unsub();
   }, []);
+
+  // Subscribe to registration approval queue ONLY for active Super Admins
+  useEffect(() => {
+    if (!isAuthReady || !isAuthenticated || userProfile?.role !== 'super_admin') {
+      setRegistrationRequests([]);
+      setRegistrationsLoading(false);
+      setRegistrationsError(null);
+      return;
+    }
+    setRegistrationsLoading(true);
+    setRegistrationsError(null);
+    const unsub = subscribeRegistrationRequests(
+      (items) => {
+        setRegistrationRequests(items);
+        setRegistrationsLoading(false);
+      },
+      (errMsg) => {
+        setRegistrationsError(errMsg);
+        setRegistrationsLoading(false);
+      }
+    );
+    return () => unsub();
+  }, [isAuthReady, isAuthenticated, userProfile?.role]);
 
   // Subscribe to Firestore quotations once authenticated
   useEffect(() => {
-    const uid = auth.currentUser?.uid;
+    const uid = userProfile?.uid;
     if (!isAuthReady || !isAuthenticated || !uid) {
       setQuotations([]);
       setQuotationsLoading(false);
@@ -301,12 +258,13 @@ export default function App() {
       }
     );
     return () => unsub();
-  }, [isAuthReady, isAuthenticated, currentRole.isCentralAdmin]);
+  }, [isAuthReady, isAuthenticated, userProfile?.uid, userProfile?.role, userProfile?.region, currentRole.isCentralAdmin]);
 
-  // Subscribe to Firestore hospitals once authenticated so registry persists across reloads
+  // Subscribe to Firestore hospitals once authenticated (regional RBAC enforced server-side)
   useEffect(() => {
-    const uid = auth.currentUser?.uid;
+    const uid = userProfile?.uid;
     if (!isAuthReady || !isAuthenticated || !uid) {
+      setHospitals([]);
       setHospitalsLoading(false);
       return;
     }
@@ -317,20 +275,13 @@ export default function App() {
       currentRole.isCentralAdmin,
       (remoteItems) => {
         setHospitalsLoading(false);
-        if (remoteItems.length > 0) {
-          hasClearedHospitalsRef.current = false;
-          const enriched = remoteItems.map((h, idx) => enrichHospitalAnalytics(h, idx));
-          setHospitals(enriched);
-          setHasUnsavedHospitalChanges(false);
-          setSelectedHospital((prev) =>
-            prev ? enriched.find((item) => item.id === prev.id) || prev : null
-          );
-        } else if (hasClearedHospitalsRef.current) {
-          setHospitals([]);
-          setHasUnsavedHospitalChanges(false);
-        } else if (hospitalsRef.current.length > 0) {
-          setHasUnsavedHospitalChanges(true);
-        }
+        hasClearedHospitalsRef.current = false;
+        const enriched = remoteItems.map((h, idx) => enrichHospitalAnalytics(h, idx));
+        setHospitals(enriched);
+        setHasUnsavedHospitalChanges(false);
+        setSelectedHospital((prev) =>
+          prev ? enriched.find((item) => item.id === prev.id) || null : null
+        );
       },
       (errMsg) => {
         setHospitalsLoading(false);
@@ -339,7 +290,7 @@ export default function App() {
     );
 
     return () => unsub();
-  }, [isAuthReady, isAuthenticated, currentRole.isCentralAdmin]);
+  }, [isAuthReady, isAuthenticated, userProfile?.uid, userProfile?.role, userProfile?.region, currentRole.isCentralAdmin]);
 
   const triggerToast = (msg: string) => {
     setNotificationBanner(msg);
@@ -381,7 +332,8 @@ export default function App() {
   };
 
   const persistSingleHospitalAsync = (hospital: HospitalContract) => {
-    if (!isAuthenticated || !auth.currentUser) {
+    const currentUser = getCurrentAuthorizedUser();
+    if (!isAuthenticated || !currentUser) {
       setHasUnsavedHospitalChanges(true);
       return;
     }
@@ -392,9 +344,9 @@ export default function App() {
         setHospitalsSavedAtLabel(formatCurrentThaiTime());
       })
       .catch((err) => {
-        console.error('Failed to persist hospital to Firestore:', err);
+        console.error('Failed to persist hospital:', err);
         setHasUnsavedHospitalChanges(true);
-        triggerToast('อัปเดตบนหน้าจอแล้ว แต่ไม่สามารถบันทึกถาวรลง Cloud ได้ กรุณากดปุ่ม "บันทึกข้อมูล" อีกครั้ง');
+        triggerToast('อัปเดตบนหน้าจอแล้ว แต่ไม่สามารถบันทึกข้อมูลถาวรได้ กรุณากดปุ่ม "บันทึกข้อมูล" อีกครั้ง');
       })
       .finally(() => {
         setHospitalsSaving(false);
@@ -407,59 +359,56 @@ export default function App() {
       return;
     }
 
-    const byId = new Map<string, number>();
-    const byHcode = new Map<string, number>();
-    const byCusCode = new Map<string, number>();
     const nextList = [...hospitals];
-
-    nextList.forEach((h, idx) => {
-      byId.set(h.id, idx);
-      if (h.hcode) byHcode.set(h.hcode.trim().toLowerCase(), idx);
-      if (h.cusCode) byCusCode.set(h.cusCode.trim().toLowerCase(), idx);
-    });
-
     let updatedCount = 0;
     let addedCount = 0;
     const newOnes: HospitalContract[] = [];
     const updatedOnes: HospitalContract[] = [];
-    const newByHcode = new Map<string, number>();
-    const newByCusCode = new Map<string, number>();
 
     importedHospitals.forEach((rawItem, idx) => {
       const enriched = enrichHospitalAnalytics(rawItem, idx);
-      const hcKey = enriched.hcode ? enriched.hcode.trim().toLowerCase() : '';
-      const cusKey = enriched.cusCode ? enriched.cusCode.trim().toLowerCase() : '';
 
-      const existingIdx =
-        byId.get(enriched.id) ??
-        (hcKey ? byHcode.get(hcKey) : undefined) ??
-        (cusKey ? byCusCode.get(cusKey) : undefined);
+      // Match primarily by HCODE and ชื่อโรงพยาบาล against existing hospitals
+      const existingIdx = findMatchingHospitalIndex(
+        enriched.hcode,
+        enriched.name,
+        nextList
+      );
 
-      if (existingIdx !== undefined && existingIdx >= 0) {
+      if (existingIdx >= 0) {
         const preservedId = sanitizeHospitalDocId(nextList[existingIdx].id, idx);
         const mergedItem = { ...enriched, id: preservedId };
         nextList[existingIdx] = mergedItem;
-        updatedOnes.push(mergedItem);
-        updatedCount++;
-      } else {
-        const safeItem = { ...enriched, id: sanitizeHospitalDocId(enriched.id, idx) };
-        const dupNewIdx =
-          (hcKey ? newByHcode.get(hcKey) : undefined) ??
-          (cusKey ? newByCusCode.get(cusKey) : undefined);
-        if (dupNewIdx !== undefined && dupNewIdx >= 0) {
-          newOnes[dupNewIdx] = safeItem;
+        const alreadyUpdatedIdx = updatedOnes.findIndex((u) => u.id === preservedId);
+        if (alreadyUpdatedIdx >= 0) {
+          updatedOnes[alreadyUpdatedIdx] = mergedItem;
         } else {
-          const newIdx = newOnes.length;
+          updatedOnes.push(mergedItem);
+          updatedCount++;
+        }
+      } else {
+        // Also check duplicates within newly added Excel rows by HCODE and ชื่อโรงพยาบาล
+        const dupNewIdx = findMatchingHospitalIndex(
+          enriched.hcode,
+          enriched.name,
+          newOnes
+        );
+        if (dupNewIdx >= 0) {
+          const preservedNewId = sanitizeHospitalDocId(newOnes[dupNewIdx].id, idx);
+          newOnes[dupNewIdx] = { ...enriched, id: preservedNewId };
+        } else {
+          const safeItem = {
+            ...enriched,
+            id: sanitizeHospitalDocId(enriched.id, idx),
+          };
           newOnes.push(safeItem);
-          if (hcKey) newByHcode.set(hcKey, newIdx);
-          if (cusKey) newByCusCode.set(cusKey, newIdx);
           addedCount++;
         }
       }
     });
 
     hasClearedHospitalsRef.current = false;
-    const mergedHospitals = [...newOnes, ...nextList];
+    const mergedHospitals = [...nextList, ...newOnes];
     const affectedHospitals = [...newOnes, ...updatedOnes];
     setHospitals(mergedHospitals);
 
@@ -523,16 +472,11 @@ export default function App() {
     setHospitalsSaving(true);
     try {
       await deleteAllHospitalsFromFirestore(idsToDelete);
-      try {
-        localStorage.removeItem(STORAGE_KEY);
-      } catch {
-        // Ignore storage errors
-      }
       setHasUnsavedHospitalChanges(false);
       setHospitalsSavedAtLabel(formatCurrentThaiTime());
       triggerToast('ลบข้อมูลโรงพยาบาลทั้งหมดออกจากฐานข้อมูลเหลือ 0 แห่งแล้ว');
     } catch (err) {
-      console.error('Failed to delete hospitals from Firestore:', err);
+      console.error('Failed to delete hospitals from storage:', err);
       setHasUnsavedHospitalChanges(true);
       triggerToast('ล้างข้อมูลหน้าจอแล้ว แต่ไม่สามารถลบออกจากฐานข้อมูลได้ กรุณาลองอีกครั้ง');
     } finally {
@@ -540,43 +484,18 @@ export default function App() {
     }
   };
 
-  const handleRoleChange = (newRole: RoleConfig) => {
-    setCurrentRole(newRole);
-    try {
-      localStorage.setItem(AUTH_ROLE_KEY, newRole.id);
-    } catch (e) {
-      console.warn(e);
-    }
-    if (auth.currentUser && isAuthenticated) {
-      const nextScope = getRegionScopeFromRole(newRole);
-      void saveUserRegionProfile(auth.currentUser, nextScope).catch((err) => {
-        console.warn('Failed to update region scope in Firestore', err);
-      });
-    }
+  const handleRoleChange = (_newRole: RoleConfig) => {
+    // Role & region are strictly controlled by Super Admin via Firestore RBAC.
+    triggerToast('สิทธิ์และภูมิภาคถูกกำหนดโดย Super Admin ส่วนกลางเท่านั้น');
   };
 
-  const handleLoginSuccess = (
-    email: string,
-    selectedScope: RegionAccessScope,
-    displayName?: string
-  ) => {
-    const chosenRole = getRoleForRegionScope(selectedScope);
-    setCurrentRole(chosenRole);
-    setLoggedInEmail(email);
-    setLoggedInDisplayName(displayName || '');
-    setIsAuthenticated(true);
-    try {
-      localStorage.setItem(AUTH_ROLE_KEY, chosenRole.id);
-    } catch (e) {
-      console.warn(e);
-    }
-    if (auth.currentUser) {
-      void saveUserRegionProfile(auth.currentUser, selectedScope).catch((err) => {
-        console.warn('Failed to persist region profile in Firestore', err);
-      });
-    }
-    triggerToast(`เข้าสู่ระบบสำเร็จ (${email} · ${chosenRole.badge})`);
-    setCurrentView(chosenRole.isCentralAdmin ? 'central_inbox' : 'command');
+  const handleAuthSuccess = (profile: RbacUserProfile) => {
+    setUserProfile(profile);
+    setAuthGateError(null);
+    setAuthGateState(null);
+    setIsAuthReady(true);
+    triggerToast(`เข้าสู่ระบบสำเร็จ (${profile.name} · ${profile.role})`);
+    setCurrentView(profile.role === 'super_admin' ? 'central_inbox' : 'command');
   };
 
   const handleLogout = async () => {
@@ -585,18 +504,29 @@ export default function App() {
     } catch (e) {
       console.warn(e);
     }
-    setIsAuthenticated(false);
-    setLoggedInEmail('');
-    setLoggedInDisplayName('');
+    setUserProfile(null);
+    setHospitals([]);
+    setQuotations([]);
+    setRegistrationRequests([]);
+    setAuthGateError(null);
+    setAuthGateState(null);
     triggerToast('ออกจากระบบแล้ว');
   };
 
   const handleOpenAddHospital = () => {
+    if (rbacPerms?.isReadOnly) {
+      triggerToast('สิทธิ์ Viewer เป็นโหมดอ่านอย่างเดียว ไม่สามารถเพิ่มโรงพยาบาลได้');
+      return;
+    }
     setEditingHospital(null);
     setIsAddingHospital(true);
   };
 
   const handleOpenEditHospital = (hospital: HospitalContract) => {
+    if (rbacPerms?.isReadOnly) {
+      triggerToast('สิทธิ์ Viewer เป็นโหมดอ่านอย่างเดียว ไม่สามารถแก้ไขข้อมูลได้');
+      return;
+    }
     // Check regional permission
     if (!currentRole.isCentralAdmin && !currentRole.allowedRegions.includes(hospital.region)) {
       triggerToast(`แก้ไขได้เฉพาะโรงพยาบาลใน ${currentRole.allowedRegions.join(', ')}`);
@@ -637,6 +567,10 @@ export default function App() {
 
   // 2. Submit for Review: For Regional AMs
   const handleSubmitPendingReview = (changeRequest: PendingChangeRequest) => {
+    if (rbacPerms?.isReadOnly) {
+      triggerToast('สิทธิ์ Viewer เป็นโหมดอ่านอย่างเดียว ไม่สามารถส่งคำขอแก้ไขได้');
+      return;
+    }
     setPendingRequests((prev) => [changeRequest, ...prev]);
 
     setEditingHospital(null);
@@ -650,6 +584,10 @@ export default function App() {
     hospital: HospitalContract,
     updates: QuickContactUpdatePayload
   ) => {
+    if (rbacPerms?.isReadOnly) {
+      triggerToast('สิทธิ์ Viewer เป็นโหมดอ่านอย่างเดียว ไม่สามารถแก้ไขข้อมูลได้');
+      return;
+    }
     const timestampStr = formatCurrentThaiTime();
     const updatedHospital: HospitalContract = {
       ...hospital,
@@ -854,6 +792,10 @@ export default function App() {
   const totalCentralInboxCount =
     activePendingCount + activeDocRequestsCount + activeQuotationPendingCount;
 
+  const registrationPendingCount = registrationRequests.filter(
+    (r) => r.status === 'pending'
+  ).length;
+
   const handleCreateDocumentRequest = (newReq: DocumentDispatchRequest) => {
     setDocumentRequests((prev) => [newReq, ...prev]);
     const stampText = newReq.stampDutyRequest?.required
@@ -996,22 +938,25 @@ export default function App() {
     );
   }
 
-  // BEFORE LOGIN: Simple Gmail & Region Permission Gate
+  // BEFORE LOGIN: Firebase Auth Email + Password Login Gate
   if (!isAuthenticated) {
     return (
-      <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col justify-center items-center p-4 sm:p-6">
+      <div className="h-screen w-screen overflow-y-auto bg-gradient-to-br from-sky-50 via-white to-slate-100 text-slate-900">
         {notificationBanner && (
           <div className="fixed top-6 right-6 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-lg shadow-xl text-xs font-medium flex items-center gap-2 border border-slate-700">
             <span>{notificationBanner}</span>
           </div>
         )}
 
-        <div className="max-w-md w-full bg-white text-slate-900 rounded-2xl shadow-sm p-6 sm:p-8 border border-slate-200">
-          <EnterpriseGateway
-            currentRole={currentRole}
-            onSelectRole={handleRoleChange}
-            onLoginSuccess={handleLoginSuccess}
-          />
+        <div className="min-h-full flex flex-col justify-center items-center p-4 sm:p-6 py-8">
+          <div className="max-w-lg w-full bg-white text-slate-900 rounded-2xl shadow-lg shadow-sky-900/5 p-6 sm:p-8 border border-slate-200">
+            <EnterpriseGateway
+              onAuthSuccess={handleAuthSuccess}
+              gateState={authGateState}
+              onGateStateChange={setAuthGateState}
+              initialError={authGateError}
+            />
+          </div>
         </div>
       </div>
     );
@@ -1026,6 +971,7 @@ export default function App() {
         setCurrentView={setCurrentView}
         currentRole={currentRole}
         setCurrentRole={handleRoleChange}
+        userProfile={userProfile}
         pendingCount={activePendingCount}
         onOpenPendingReviews={() => {
           setCurrentView('central_inbox');
@@ -1042,6 +988,7 @@ export default function App() {
         docRequestsPendingCount={activeDocRequestsCount}
         quotationPendingCount={activeQuotationPendingCount}
         centralInboxCount={totalCentralInboxCount}
+        registrationPendingCount={registrationPendingCount}
       />
 
       {/* Main Content Area */}
@@ -1052,6 +999,7 @@ export default function App() {
           setCurrentView={setCurrentView}
           currentRole={currentRole}
           setCurrentRole={handleRoleChange}
+          userProfile={userProfile}
           onRefresh={handleRefresh}
           isRefreshing={isRefreshing}
           lastUpdatedTime={lastUpdated}
@@ -1272,20 +1220,36 @@ export default function App() {
               <AuditLogDashboard
                 hospitals={hospitals}
                 currentRole={currentRole}
+                userProfile={userProfile}
                 onSelectHospital={setSelectedHospital}
               />
             )}
 
+            {currentView === 'users' && userProfile && (
+              <UserManagementDashboard
+                currentUserProfile={userProfile}
+                onNotify={triggerToast}
+              />
+            )}
+
+            {currentView === 'registrations' && userProfile && (
+              <RegistrationApprovalDashboard
+                currentUserProfile={userProfile}
+                requests={registrationRequests}
+                loading={registrationsLoading}
+                error={registrationsError}
+                onNotify={triggerToast}
+              />
+            )}
+
             {currentView === 'auth' && (
-              <div className="max-w-xl bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
+              <div className="max-w-2xl bg-white rounded-2xl border border-slate-200 p-6 shadow-xs">
                 <EnterpriseGateway
-                  currentRole={currentRole}
-                  onSelectRole={handleRoleChange}
-                  onLoginSuccess={handleLoginSuccess}
+                  onAuthSuccess={handleAuthSuccess}
                   isAuthenticatedView
-                  userEmail={loggedInEmail}
-                  userDisplayName={loggedInDisplayName}
+                  userProfile={userProfile}
                   onLogout={handleLogout}
+                  onOpenUserManagement={() => setCurrentView('users')}
                 />
               </div>
             )}
@@ -1377,7 +1341,7 @@ export default function App() {
               return !prev || prev !== uh;
             });
             setHospitals(updatedHospitals);
-            if (changed.length > 0 && isAuthenticated && auth.currentUser) {
+            if (changed.length > 0 && isAuthenticated && getCurrentAuthorizedUser()) {
               setHospitalsSaving(true);
               void saveHospitalsBatchToFirestore(changed)
                 .then(() => {

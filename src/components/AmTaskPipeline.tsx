@@ -123,13 +123,13 @@ export const AmTaskPipeline: React.FC<AmTaskPipelineProps> = ({
 
   // New task form state
   const [newTitle, setNewTitle] = useState('');
-  const [newHospital, setNewHospital] = useState('โรงพยาบาลขลุง');
-  const [newContractCode, setNewContractCode] = useState('CNT-2567-089');
+  const [newHospital, setNewHospital] = useState('');
+  const [newContractCode, setNewContractCode] = useState('');
   const [newColumn, setNewColumn] = useState<StageId>('renewal');
   const [newPriority, setNewPriority] = useState<'high' | 'medium' | 'low'>('high');
-  const [newAssignedTo, setNewAssignedTo] = useState('กิตติศักดิ์ พ.');
-  const [newDueDate, setNewDueDate] = useState('2026-10-25');
-  const [newBudgetAmount, setNewBudgetAmount] = useState('2000000');
+  const [newAssignedTo, setNewAssignedTo] = useState('');
+  const [newDueDate, setNewDueDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [newBudgetAmount, setNewBudgetAmount] = useState('');
   const [newTag, setNewTag] = useState('เร่งด่วน');
   const [newNotes, setNewNotes] = useState('');
 
@@ -182,6 +182,9 @@ export const AmTaskPipeline: React.FC<AmTaskPipelineProps> = ({
     setTasks((prev) => [newTask, ...prev]);
     setIsAddingTask(false);
     setNewTitle('');
+    setNewHospital('');
+    setNewContractCode('');
+    setNewBudgetAmount('');
     setNewNotes('');
     showToast(`เพิ่มงานติดตาม "${newTask.title}" เรียบร้อยแล้ว`);
   };

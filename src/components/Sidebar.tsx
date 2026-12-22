@@ -20,8 +20,12 @@ import {
   FileText,
   Inbox,
   Layers,
+  Users,
+  UserCheck,
+  Settings,
 } from 'lucide-react';
-import { ROLES_CONFIG, SELECTABLE_ROLES, RoleConfig } from '../data/contractsData';
+import { RoleConfig } from '../data/contractsData';
+import { RbacUserProfile, RBAC_ROLE_LABELS, RBAC_REGION_LABELS } from '../types/rbac';
 
 export type ViewType =
   | 'command'
@@ -35,6 +39,8 @@ export type ViewType =
   | 'tasks'
   | 'legal'
   | 'audit'
+  | 'users'
+  | 'registrations'
   | 'auth';
 
 interface SidebarProps {
@@ -42,6 +48,7 @@ interface SidebarProps {
   setCurrentView: (view: ViewType) => void;
   currentRole: RoleConfig;
   setCurrentRole: (role: RoleConfig) => void;
+  userProfile?: RbacUserProfile | null;
   pendingCount: number;
   onOpenPendingReviews: () => void;
   userEmail: string;
@@ -55,6 +62,7 @@ interface SidebarProps {
   docRequestsPendingCount?: number;
   quotationPendingCount?: number;
   centralInboxCount?: number;
+  registrationPendingCount?: number;
 }
 
 interface NavItem {
@@ -71,6 +79,8 @@ const SECONDARY_VIEWS: ViewType[] = [
   'tasks',
   'legal',
   'audit',
+  'users',
+  'registrations',
   'auth',
 ];
 
@@ -78,7 +88,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   currentView,
   setCurrentView,
   currentRole,
-  setCurrentRole,
+  userProfile,
   pendingCount,
   userEmail,
   onLogout,
@@ -91,31 +101,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
   docRequestsPendingCount = 0,
   quotationPendingCount = 0,
   centralInboxCount,
+  registrationPendingCount = 0,
 }) => {
   const unifiedPendingTotal = centralInboxCount ?? pendingCount;
+  const isSuperAdmin = userProfile?.role === 'super_admin' || currentRole.isCentralAdmin;
   const [showMoreMenu, setShowMoreMenu] = useState<boolean>(() =>
     SECONDARY_VIEWS.includes(currentView)
   );
 
   const navItems: NavItem[] = [
     {
+      id: 'command',
+      label: 'Dashboard (ภาพรวม)',
+      icon: Activity,
+      group: 'core',
+    },
+    {
       id: 'central_inbox',
-      label: currentRole.isCentralAdmin ? 'งานรอส่วนกลาง' : 'ติดตามคำขอของฉัน',
+      label: isSuperAdmin ? 'งานรอส่วนกลาง' : 'ติดตามคำขอของฉัน',
       icon: Inbox,
       badge: unifiedPendingTotal > 0 ? unifiedPendingTotal : undefined,
       group: 'core',
     },
     {
-      id: 'command',
-      label: 'ภาพรวมระบบ',
-      icon: Activity,
+      id: 'directory',
+      label: 'จัดการโรงพยาบาล',
+      icon: Search,
+      badge: totalHospitalsCount.toLocaleString(),
       group: 'core',
     },
     {
-      id: 'directory',
-      label: 'ทะเบียนโรงพยาบาล',
-      icon: Search,
-      badge: totalHospitalsCount.toLocaleString(),
+      id: 'analytics',
+      label: 'จัดการสัญญา & PO',
+      icon: BarChart3,
       group: 'core',
     },
     {
@@ -138,16 +156,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: Wallet,
       group: 'core',
     },
-    // Secondary / Advanced Reports
+    // Admin & Reports Group
+    ...(isSuperAdmin
+      ? [
+          {
+            id: 'registrations' as ViewType,
+            label: 'อนุมัติสมัครใช้งาน',
+            icon: UserCheck,
+            badge: registrationPendingCount > 0 ? registrationPendingCount : undefined,
+            group: 'more' as const,
+          },
+          {
+            id: 'users' as ViewType,
+            label: 'จัดการผู้ใช้งาน (RBAC)',
+            icon: Users,
+            group: 'more' as const,
+          },
+        ]
+      : []),
     {
-      id: 'analytics',
-      label: 'วิเคราะห์ปีงบ · PO',
-      icon: BarChart3,
+      id: 'audit',
+      label: 'Activity Logs',
+      icon: History,
       group: 'more',
     },
     {
       id: 'pillars',
-      label: 'สรุป 5 แกนสาระ',
+      label: 'รายงานสรุป 5 แกน',
       icon: Layers,
       group: 'more',
     },
@@ -164,15 +199,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       group: 'more',
     },
     {
-      id: 'audit',
-      label: 'ประวัติแก้ไข',
-      icon: History,
-      group: 'more',
-    },
-    {
       id: 'auth',
-      label: 'สิทธิ์การเข้าถึง',
-      icon: Lock,
+      label: 'ตั้งค่าบัญชี',
+      icon: Settings,
       group: 'more',
     },
   ];
@@ -251,32 +280,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
           />
         </div>
 
-        {/* 2. Active Region / Role Selector */}
+        {/* 2. Read-only Assigned RBAC Role & Team Badge */}
         {!isCollapsed && (
-          <div className="px-3.5 py-2.5 border-b border-slate-200/80 bg-slate-50/70">
-            <label className="text-[11px] font-semibold text-slate-500 flex items-center gap-1.5 mb-1">
-              <ShieldCheck className="w-3.5 h-3.5 text-teal-700" />
-              <span>สิทธิ์การทำงาน</span>
-            </label>
-            <select
-              value={currentRole.id}
-              onChange={(e) => {
-                const target = ROLES_CONFIG[e.target.value as keyof typeof ROLES_CONFIG];
-                if (target) setCurrentRole(target);
-              }}
-              className="w-full text-xs font-semibold bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 rounded-lg py-1.5 px-2.5 cursor-pointer focus:outline-teal-600 transition-colors"
-            >
-              {SELECTABLE_ROLES.map((role) => (
-                <option key={role.id} value={role.id} className="bg-white text-slate-900">
-                  {role.name}
-                </option>
-              ))}
-              {!SELECTABLE_ROLES.some((r) => r.id === currentRole.id) && (
-                <option value={currentRole.id} className="bg-white text-slate-900">
-                  {currentRole.name}
-                </option>
-              )}
-            </select>
+          <div className="px-3.5 py-2.5 border-b border-slate-200/80 bg-slate-50/70 space-y-1">
+            <div className="text-[10px] font-semibold text-slate-500 flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-sky-600" />
+              <span>สิทธิ์และทีมที่ได้รับมอบหมาย</span>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5">
+              <div className="text-xs font-bold text-slate-900 truncate">
+                {userProfile ? RBAC_ROLE_LABELS[userProfile.role].shortLabel : currentRole.badge}
+              </div>
+              <div className="text-[11px] font-medium text-sky-700 truncate">
+                {userProfile
+                  ? userProfile.role === 'super_admin'
+                    ? 'ทุกภูมิภาค (Central)'
+                    : RBAC_REGION_LABELS[userProfile.region].label
+                  : currentRole.tagline}
+              </div>
+            </div>
           </div>
         )}
 
@@ -385,13 +407,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           }`}
                         />
                         {!isCollapsed && (
-                          <span
-                            className={`text-xs truncate ${
-                              isActive ? 'font-bold text-white' : 'font-medium text-slate-700'
-                            }`}
-                          >
-                            {item.label}
-                          </span>
+                          <div className="min-w-0 flex-1 flex items-center justify-between gap-2">
+                            <span
+                              className={`text-xs truncate ${
+                                isActive ? 'font-bold text-white' : 'font-medium text-slate-700'
+                              }`}
+                            >
+                              {item.label}
+                            </span>
+                            {item.badge !== undefined && (
+                              <span
+                                className={`text-[11px] font-bold px-1.5 py-0.5 rounded shrink-0 tabular-nums ${
+                                  isActive
+                                    ? 'bg-white/20 text-white'
+                                    : item.id === 'registrations'
+                                    ? 'bg-amber-100 text-amber-900'
+                                    : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                {item.badge}
+                              </span>
+                            )}
+                          </div>
                         )}
                       </button>
                     );
@@ -438,10 +475,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
               <div className="min-w-0 flex-1">
                 <p className="text-xs font-bold text-slate-900 truncate leading-relaxed">
-                  {userEmail}
+                  {userProfile?.name || userEmail}
                 </p>
-                <p className="text-[11px] text-teal-700 font-semibold truncate leading-relaxed mt-0.5">
-                  {currentRole.badge}
+                <p className="text-[11px] text-sky-700 font-semibold truncate leading-relaxed mt-0.5">
+                  {userProfile
+                    ? `${RBAC_ROLE_LABELS[userProfile.role].shortLabel} · ${userProfile.role === 'super_admin' ? 'ทุกภูมิภาค' : RBAC_REGION_LABELS[userProfile.region].shortLabel}`
+                    : currentRole.badge}
                 </p>
               </div>
               <button

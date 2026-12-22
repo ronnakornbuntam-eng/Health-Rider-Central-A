@@ -23,6 +23,7 @@ import {
   enrichHospitalAnalytics,
 } from '../data/contractsData';
 import {
+  findMatchingHospitalIndex,
   parseExcelDateToIso,
   parseBudgetNumber,
 } from '../utils/excelHospitalImport';
@@ -63,39 +64,6 @@ interface RawBillingSheetRow {
   trips: number;
   notes: string;
 }
-
-const SAMPLE_SHEET_DATA: RawBillingSheetRow[] = [
-  {
-    month: 'ตุลาคม 2569',
-    date: '2026-10-05',
-    hcode: '10492',
-    hospitalName: 'โรงพยาบาลขลุง',
-    inv: 'INV-6910-0042',
-    amount: 145000,
-    trips: 2900,
-    notes: 'รอบวางบิลครึ่งเดือนแรก ต.ค. 69 ส่งยา 2,900 Transaction',
-  },
-  {
-    month: 'ตุลาคม 2569',
-    date: '2026-10-05',
-    hcode: '20184',
-    hospitalName: 'โรงพยาบาลชลบุรี',
-    inv: 'INV-6910-0043',
-    amount: 280000,
-    trips: 5600,
-    notes: 'รอบวางบิลบริการจัดส่งยาถึงบ้านผู้ป่วยนอก NCDs',
-  },
-  {
-    month: 'ตุลาคม 2569',
-    date: '2026-10-05',
-    hcode: '10738',
-    hospitalName: 'โรงพยาบาลเชียงใหม่',
-    inv: 'INV-6910-0044',
-    amount: 195000,
-    trips: 3900,
-    notes: 'วางบิลส่งยาเคมีบำบัดและยาโรคเรื้อรังถึงบ้าน',
-  },
-];
 
 function normalizeBillingHeader(raw: string): string {
   return String(raw || '')
@@ -147,14 +115,8 @@ export const GoogleSheetsBillingModal: React.FC<GoogleSheetsBillingModalProps> =
   const [isConnecting, setIsConnecting] = useState<boolean>(false);
   const [isDeducting, setIsDeducting] = useState<boolean>(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [rawRows, setRawRows] = useState<RawBillingSheetRow[]>(() =>
-    hospitals.some((h) => h.hcode === '10492') ? SAMPLE_SHEET_DATA : []
-  );
-  const [selectedRowIndices, setSelectedRowIndices] = useState<Set<number>>(() =>
-    hospitals.some((h) => h.hcode === '10492')
-      ? new Set(SAMPLE_SHEET_DATA.map((_, i) => i))
-      : new Set()
-  );
+  const [rawRows, setRawRows] = useState<RawBillingSheetRow[]>([]);
+  const [selectedRowIndices, setSelectedRowIndices] = useState<Set<number>>(() => new Set());
   const [activeStep, setActiveStep] = useState<'preview' | 'confirm' | 'success'>('preview');
   const [deductionSummary, setDeductionSummary] = useState<{
     count: number;
@@ -163,28 +125,11 @@ export const GoogleSheetsBillingModal: React.FC<GoogleSheetsBillingModalProps> =
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Map parsed rows to hospitals in database
+  // Map parsed rows to hospitals in database primarily by HCODE and hospital name
   const mappedRows: BillingSheetRow[] = useMemo(() => {
     return rawRows.map((row, index) => {
-      const targetHcode = (row.hcode || '').trim().toLowerCase();
-      const targetName = (row.hospitalName || '')
-        .replace(/^(?:โรงพยาบาล|รพ\.)\s*/u, '')
-        .trim()
-        .toLowerCase();
-
-      const matched = hospitals.find((h) => {
-        if (targetHcode && (h.hcode || '').trim().toLowerCase() === targetHcode) {
-          return true;
-        }
-        if (targetName) {
-          const hNameClean = (h.name || '')
-            .replace(/^(?:โรงพยาบาล|รพ\.)\s*/u, '')
-            .trim()
-            .toLowerCase();
-          return hNameClean === targetName || hNameClean.includes(targetName) || targetName.includes(hNameClean);
-        }
-        return false;
-      });
+      const matchedIdx = findMatchingHospitalIndex(row.hcode, row.hospitalName, hospitals);
+      const matched = matchedIdx >= 0 ? hospitals[matchedIdx] : undefined;
 
       let matchStatus: BillingSheetRow['matchStatus'] = 'matched';
       let alreadyDeducted = false;
@@ -277,12 +222,12 @@ export const GoogleSheetsBillingModal: React.FC<GoogleSheetsBillingModalProps> =
             {
               รอบบิล: monthLabel,
               วันที่วางบิล: todayIso,
-              HCODE: '11079',
-              ชื่อโรงพยาบาล: 'โรงพยาบาลเขาวง',
+              HCODE: '',
+              ชื่อโรงพยาบาล: '',
               เลขที่ใบแจ้งหนี้: `${invPrefix}-0001`,
-              ยอดวางบิล: 50000,
-              'จำนวน Transaction': 1000,
-              หมายเหตุ: 'รอบวางบิลประจำเดือน',
+              ยอดวางบิล: 0,
+              'จำนวน Transaction': 0,
+              หมายเหตุ: '',
             },
           ];
 
@@ -382,28 +327,33 @@ export const GoogleSheetsBillingModal: React.FC<GoogleSheetsBillingModalProps> =
     setUploadError(null);
     setIsConnecting(true);
     setTimeout(() => {
+      if (hospitals.length === 0) {
+        setRawRows([]);
+        setSelectedRowIndices(new Set());
+        setUploadError('ยังไม่มีข้อมูลโรงพยาบาลในระบบ กรุณานำเข้าทะเบียนโรงพยาบาลก่อนโหลดตัวอย่างยอดวางบิล');
+        setIsConnecting(false);
+        return;
+      }
+
       const todayIso = new Date().toISOString().slice(0, 10);
       const monthLabel = getCurrentThaiMonthLabel();
 
-      const dynamicSample: RawBillingSheetRow[] =
-        hospitals.length > 0 && !hospitals.some((h) => h.hcode === '10492')
-          ? hospitals.slice(0, 5).map((h, i) => {
-              const estAmount =
-                h.totalBudget > 0
-                  ? Math.max(10000, Math.round((h.totalBudget * 0.1) / 1000) * 1000)
-                  : 50000;
-              return {
-                month: monthLabel,
-                date: todayIso,
-                hcode: h.hcode,
-                hospitalName: h.name,
-                inv: `INV-${todayIso.slice(2, 7).replace('-', '')}-${String(i + 1).padStart(4, '0')}`,
-                amount: estAmount,
-                trips: Math.round(estAmount / 50),
-                notes: 'จำลองยอดวางบิลจากทะเบียน รพ. ที่นำเข้า',
-              };
-            })
-          : SAMPLE_SHEET_DATA;
+      const dynamicSample: RawBillingSheetRow[] = hospitals.slice(0, 5).map((h, i) => {
+        const estAmount =
+          h.totalBudget > 0
+            ? Math.max(10000, Math.round((h.totalBudget * 0.1) / 1000) * 1000)
+            : 50000;
+        return {
+          month: monthLabel,
+          date: todayIso,
+          hcode: h.hcode,
+          hospitalName: h.name,
+          inv: `INV-${todayIso.slice(2, 7).replace('-', '')}-${String(i + 1).padStart(4, '0')}`,
+          amount: estAmount,
+          trips: Math.round(estAmount / 50),
+          notes: 'จำลองยอดวางบิลจากทะเบียน รพ. ที่นำเข้า',
+        };
+      });
 
       setRawRows(dynamicSample);
       setSelectedRowIndices(new Set(dynamicSample.map((_, i) => i)));

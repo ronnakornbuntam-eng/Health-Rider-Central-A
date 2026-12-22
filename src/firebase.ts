@@ -1,46 +1,116 @@
-import { initializeApp } from 'firebase/app';
+import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import {
   getAuth,
-  GoogleAuthProvider,
+  signInWithEmailAndPassword,
   signInWithPopup,
+  GoogleAuthProvider,
+  sendPasswordResetEmail,
+  sendEmailVerification,
+  createUserWithEmailAndPassword,
+  reload,
   signOut,
-  User,
+  onAuthStateChanged,
+  setPersistence,
+  browserLocalPersistence,
+  inMemoryPersistence,
+  type User,
 } from 'firebase/auth';
 import {
   getFirestore,
+  collection,
   doc,
   getDoc,
+  getDocFromServer,
   setDoc,
   updateDoc,
-  getDocFromServer,
-  serverTimestamp,
-  collection,
+  deleteDoc,
+  addDoc,
+  onSnapshot,
   query,
   where,
-  onSnapshot,
+  limit,
   writeBatch,
-  getDocs,
-  deleteDoc,
-  deleteField,
+  serverTimestamp,
+  Timestamp,
+  type DocumentData,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-import type {
-  HospitalContract,
-  AttachedFileItem,
-  AuditLogEntry,
-  MonthlyBillingRecord,
-  BankGuaranteeInfo,
-  StampPaymentEvidence,
-} from './data/contractsData';
+import type { HospitalContract } from './data/contractsData';
+import {
+  type RbacUserProfile,
+  type RbacRole,
+  type RbacRegion,
+  type RbacUserStatus,
+  type ActivityLogRecord,
+  type RegistrationRequestRecord,
+  type RegistrationRequestStatus,
+  type AuthRegistrationGateState,
+  type ThaiRegionName,
+  ALL_THAI_REGIONS,
+  isBootstrappedSuperAdminEmail,
+  thaiRegionToRbacRegion,
+  getThaiRegionsForRbac,
+} from './types/rbac';
 
-const app = initializeApp(firebaseConfig);
+// ============================================================================
+// Firebase Initialization (Uses Existing Connected Project & Database ID)
+// ============================================================================
+
+const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({
-  prompt: 'select_account',
+// Enable persistent auth session across browser reloads
+void setPersistence(auth, browserLocalPersistence).catch((err) => {
+  console.warn('Could not configure Firebase auth persistence:', err);
 });
+
+// Startup connectivity verification
+async function testConnection() {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration (client is offline).');
+    }
+  }
+}
+void testConnection();
+
+// Secondary Firebase app strictly for Super Admin user creation without
+// disrupting the active Super Admin session or storing plaintext passwords.
+function getProvisionerAuth() {
+  const name = 'healthrider-user-provisioner';
+  const secApp: FirebaseApp =
+    getApps().find((a) => a.name === name) || initializeApp(firebaseConfig, name);
+  const secAuth = getAuth(secApp);
+  void setPersistence(secAuth, inMemoryPersistence).catch(() => {});
+  return secAuth;
+}
+
+function generateSecureTempPassword(): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnpqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '!@#$%^&*-_+=?';
+  const all = upper + lower + digits + symbols;
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  const chars = [
+    upper[bytes[0] % upper.length],
+    lower[bytes[1] % lower.length],
+    digits[bytes[2] % digits.length],
+    symbols[bytes[3] % symbols.length],
+  ];
+  for (let i = 4; i < 24; i++) {
+    chars.push(all[bytes[i] % all.length]);
+  }
+  return chars.join('');
+}
+
+// ============================================================================
+// Structured Firestore Error Handling (Mandatory per Firebase Guidelines)
+// ============================================================================
 
 export enum OperationType {
   CREATE = 'create',
@@ -51,7 +121,7 @@ export enum OperationType {
   WRITE = 'write',
 }
 
-export interface FirestoreErrorInfo {
+interface FirestoreErrorInfo {
   error: string;
   operationType: OperationType;
   path: string | null;
@@ -76,11 +146,11 @@ export function handleFirestoreError(
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: auth.currentUser?.uid ?? null,
+      email: auth.currentUser?.email ?? null,
+      emailVerified: auth.currentUser?.emailVerified ?? null,
+      isAnonymous: auth.currentUser?.isAnonymous ?? null,
+      tenantId: auth.currentUser?.tenantId ?? null,
       providerInfo:
         auth.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
@@ -94,24 +164,9 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message.includes('the client is offline')
-    ) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
-void testConnection();
-
-export function isGmailAccount(email?: string | null): boolean {
-  if (!email) return false;
-  return email.trim().toLowerCase().endsWith('@gmail.com');
-}
+// ============================================================================
+// Shared Types & Compatibility Exports
+// ============================================================================
 
 export type RegionScopeValue =
   | 'all'
@@ -122,13 +177,15 @@ export type RegionScopeValue =
   | 'ภาคตะวันตก'
   | 'ภาคใต้';
 
-export type ThaiRegionName =
-  | 'ภาคกลาง'
-  | 'ภาคเหนือ'
-  | 'ภาคตะวันออกเฉียงเหนือ'
-  | 'ภาคตะวันออก'
-  | 'ภาคตะวันตก'
-  | 'ภาคใต้';
+export type { ThaiRegionName };
+
+export interface AuthorizedUserSession {
+  uid: string;
+  email: string;
+  displayName: string;
+  emailVerified: boolean;
+  photoURL?: string;
+}
 
 export interface StoredUserAccessProfile {
   uid: string;
@@ -138,91 +195,1093 @@ export interface StoredUserAccessProfile {
   regionScope: RegionScopeValue;
 }
 
-export async function signInWithGmailPopup(): Promise<User> {
-  const credential = await signInWithPopup(auth, googleProvider);
-  const user = credential.user;
-  const email = user.email || '';
+export const CORE_ALLOWED_EMAILS: ReadonlyArray<string> = [
+  'ronnakorn2558@gmail.com',
+  'ronnakornbuntam@gmail.com',
+];
 
-  if (!isGmailAccount(email)) {
-    await signOut(auth);
-    throw new Error(
-      `อนุญาตเฉพาะบัญชี @gmail.com เท่านั้น (บัญชีที่เลือกคือ ${email || 'ไม่ระบุอีเมล'})`
-    );
+let cachedRbacProfile: RbacUserProfile | null = null;
+
+function normalizeEmail(email?: string | null): string {
+  return String(email || '').trim().toLowerCase();
+}
+
+function isValidEmailFormat(email?: string | null): boolean {
+  const norm = normalizeEmail(email);
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(norm) && norm.length <= 160;
+}
+
+export function isGmailAccount(email?: string | null): boolean {
+  return isValidEmailFormat(email);
+}
+
+export function isCoreProtectedEmail(email?: string | null): boolean {
+  return isBootstrappedSuperAdminEmail(email);
+}
+
+export function isCentralAdminEmail(email?: string | null): boolean {
+  return isBootstrappedSuperAdminEmail(email);
+}
+
+export function getCachedRbacProfile(): RbacUserProfile | null {
+  return cachedRbacProfile;
+}
+
+export function getCurrentAuthorizedUser(): AuthorizedUserSession | null {
+  const u = auth.currentUser;
+  if (!u || !u.email) return null;
+  return {
+    uid: u.uid,
+    email: normalizeEmail(u.email),
+    displayName: cachedRbacProfile?.name || u.displayName || u.email.split('@')[0] || 'ผู้ใช้งาน',
+    emailVerified: u.emailVerified,
+    photoURL: u.photoURL || cachedRbacProfile?.photoURL || undefined,
+  };
+}
+
+function toIsoStringSafe(value: unknown): string | null {
+  if (!value) return null;
+  if (value instanceof Timestamp) {
+    return value.toDate().toISOString();
+  }
+  if (typeof value === 'object' && value !== null && 'toDate' in value && typeof (value as { toDate: () => Date }).toDate === 'function') {
+    try {
+      return (value as { toDate: () => Date }).toDate().toISOString();
+    } catch {
+      return null;
+    }
+  }
+  if (typeof value === 'string') return value;
+  return null;
+}
+
+function mapRegionScopeFromRbac(role: RbacRole, region: RbacRegion): RegionScopeValue {
+  if (role === 'super_admin') return 'all';
+  if (region === 'north') return 'ภาคเหนือ';
+  if (region === 'isan') return 'ภาคตะวันออกเฉียงเหนือ';
+  if (region === 'south') return 'ภาคใต้';
+  return 'ภาคกลาง';
+}
+
+function parseUserProfileDoc(uid: string, data: DocumentData): RbacUserProfile {
+  const rawRole = String(data.role || '');
+  const validRole: RbacRole =
+    rawRole === 'super_admin' ||
+    rawRole === 'regional_admin' ||
+    rawRole === 'regional_user' ||
+    rawRole === 'viewer'
+      ? rawRole
+      : isBootstrappedSuperAdminEmail(String(data.email || ''))
+      ? 'super_admin'
+      : 'viewer';
+
+  const rawRegion = String(data.region || '');
+  const validRegion: RbacRegion =
+    rawRegion === 'central' || rawRegion === 'north' || rawRegion === 'isan' || rawRegion === 'south'
+      ? rawRegion
+      : thaiRegionToRbacRegion(typeof data.regionScope === 'string' ? data.regionScope : null);
+
+  const rawStatus = String(data.status || 'active');
+  const validStatus: RbacUserStatus = rawStatus === 'inactive' ? 'inactive' : 'active';
+
+  const name = String(data.name || data.displayName || String(data.email || '').split('@')[0] || 'ผู้ใช้งาน').trim();
+
+  return {
+    uid,
+    name,
+    displayName: typeof data.displayName === 'string' ? data.displayName : name,
+    email: normalizeEmail(String(data.email || '')),
+    role: validRole,
+    region: validRegion,
+    status: validStatus,
+    photoURL: typeof data.photoURL === 'string' ? data.photoURL : undefined,
+    regionScope: typeof data.regionScope === 'string' ? data.regionScope : mapRegionScopeFromRbac(validRole, validRegion),
+    createdAt: toIsoStringSafe(data.createdAt),
+    updatedAt: toIsoStringSafe(data.updatedAt),
+    lastLoginAt: toIsoStringSafe(data.lastLoginAt),
+  };
+}
+
+// ============================================================================
+// Thai Error Formatters
+// ============================================================================
+
+export function formatAuthErrorThai(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: string }).code || '')
+      : '';
+  const msg = error instanceof Error ? error.message : String(error || '');
+
+  switch (code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'อีเมลหรือรหัสผ่านไม่ถูกต้อง กรุณาตรวจสอบอีกครั้ง';
+    case 'auth/invalid-email':
+      return 'รูปแบบอีเมลไม่ถูกต้อง';
+    case 'auth/too-many-requests':
+      return 'พยายามเข้าสู่ระบบหลายครั้งเกินไป กรุณารอสักครู่แล้วลองใหม่';
+    case 'auth/user-disabled':
+      return 'บัญชีนี้ถูกระงับการใช้งานจากระบบ กรุณาติดต่อผู้ดูแลระบบส่วนกลาง';
+    case 'auth/operation-not-allowed':
+      return 'ยังไม่ได้เปิดใช้งานวิธีเข้าสู่ระบบด้วย Email/Password ใน Firebase Console (Authentication → Sign-in method)';
+    case 'auth/email-already-in-use':
+      return 'อีเมลนี้มีบัญชีอยู่ใน Firebase Authentication แล้ว';
+    case 'auth/weak-password':
+      return 'รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร';
+    case 'auth/popup-closed-by-user':
+      return 'ยกเลิกการเข้าสู่ระบบด้วย Google';
+    case 'auth/popup-blocked':
+      return 'เบราว์เซอร์บล็อกหน้าต่างเข้าสู่ระบบ กรุณาอนุญาต Pop-up แล้วลองอีกครั้ง';
+    case 'auth/network-request-failed':
+      return 'ไม่สามารถเชื่อมต่อเครือข่ายได้ กรุณาตรวจสอบอินเทอร์เน็ต';
+    case 'auth/unauthorized-domain':
+      return 'โดเมนนี้ยังไม่ได้รับอนุญาตใน Firebase Console (Authentication → Settings → Authorized domains)';
+    default:
+      if (msg.includes('ระงับ') || msg.includes('ไม่พบสิทธิ์') || msg.includes('Missing or insufficient')) {
+        return msg;
+      }
+      return msg || 'เข้าสู่ระบบไม่สำเร็จ กรุณาลองใหม่อีกครั้ง';
+  }
+}
+
+export function formatFirestoreErrorThai(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error || '');
+  if (raw.includes('Missing or insufficient permissions') || raw.includes('permission-denied')) {
+    return 'ไม่มีสิทธิ์ดำเนินการในส่วนนี้ (ถูกปฏิเสธโดย Firestore Security Rules)';
+  }
+  if (raw.includes('Quota exceeded')) {
+    return 'เกินโควต้าการใช้งานฐานข้อมูลประจำวัน กรุณาลองใหม่วันพรุ่งนี้';
+  }
+  if (raw.includes('the client is offline')) {
+    return 'ไม่สามารถเชื่อมต่อฐานข้อมูล Firebase ได้ในขณะนี้';
+  }
+  return raw || 'บันทึกข้อมูลไม่สำเร็จ กรุณาลองใหม่อีกครั้ง';
+}
+
+// ============================================================================
+// RBAC Profile Verification & Authentication Flows
+// ============================================================================
+
+// Module guard to avoid onAuthStateChanged racing with registration_requests doc creation
+let registrationInProgressUid: string | null = null;
+
+function parseRegistrationRequestDoc(
+  id: string,
+  data: DocumentData
+): RegistrationRequestRecord {
+  const rawRegion = String(data.requestedRegion || 'central');
+  const requestedRegion: RbacRegion =
+    rawRegion === 'central' || rawRegion === 'north' || rawRegion === 'isan' || rawRegion === 'south'
+      ? rawRegion
+      : 'central';
+
+  const rawApprovedRegion = data.approvedRegion ? String(data.approvedRegion) : '';
+  const approvedRegion: RbacRegion | null =
+    rawApprovedRegion === 'central' ||
+    rawApprovedRegion === 'north' ||
+    rawApprovedRegion === 'isan' ||
+    rawApprovedRegion === 'south'
+      ? rawApprovedRegion
+      : null;
+
+  const rawRole = data.role ? String(data.role) : '';
+  const role: RbacRole | null =
+    rawRole === 'super_admin' ||
+    rawRole === 'regional_admin' ||
+    rawRole === 'regional_user' ||
+    rawRole === 'viewer'
+      ? rawRole
+      : null;
+
+  const rawStatus = String(data.status || 'pending');
+  const status: RegistrationRequestStatus =
+    rawStatus === 'approved' || rawStatus === 'rejected' ? rawStatus : 'pending';
+
+  return {
+    id,
+    uid: String(data.uid || id),
+    name: String(data.name || '').trim(),
+    email: normalizeEmail(String(data.email || '')),
+    phone: String(data.phone || '').trim(),
+    employeeId: String(data.employeeId || '').trim(),
+    requestedRegion,
+    approvedRegion,
+    role,
+    status,
+    rejectionReason: typeof data.rejectionReason === 'string' ? data.rejectionReason : null,
+    createdAt: toIsoStringSafe(data.createdAt),
+    reviewedAt: toIsoStringSafe(data.reviewedAt),
+    reviewedBy: typeof data.reviewedBy === 'string' ? data.reviewedBy : null,
+  };
+}
+
+export interface AuthResolveResult {
+  profile: RbacUserProfile | null;
+  gateState?: AuthRegistrationGateState;
+  errorMessage?: string;
+}
+
+async function resolveAndValidateRbacProfile(
+  fbUser: User,
+  updateLastLogin: boolean
+): Promise<AuthResolveResult> {
+  const userRef = doc(db, 'users', fbUser.uid);
+  let snap;
+  try {
+    snap = await getDoc(userRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `users/${fbUser.uid}`);
   }
 
-  if (!user.emailVerified) {
-    await signOut(auth);
-    throw new Error('บัญชี Gmail นี้ยังไม่ได้ยืนยันอีเมล กรุณาใช้บัญชีที่ยืนยันแล้ว');
+  const email = normalizeEmail(fbUser.email);
+  const isBootstrapAdmin = isBootstrappedSuperAdminEmail(email) && fbUser.emailVerified;
+
+  if (!snap.exists()) {
+    if (!isBootstrapAdmin) {
+      // Check whether this user has submitted a first-time registration request
+      let regSnap = null;
+      try {
+        regSnap = await getDoc(doc(db, 'registration_requests', fbUser.uid));
+      } catch {
+        regSnap = null;
+      }
+
+      if (regSnap && regSnap.exists()) {
+        const reqRecord = parseRegistrationRequestDoc(regSnap.id, regSnap.data());
+        cachedRbacProfile = null;
+        return {
+          profile: null,
+          gateState: {
+            status: reqRecord.status,
+            email,
+            emailVerified: fbUser.emailVerified,
+            request: reqRecord,
+          },
+        };
+      }
+
+      await signOut(auth);
+      cachedRbacProfile = null;
+      return {
+        profile: null,
+        errorMessage:
+          'บัญชีนี้ยังไม่ได้รับสิทธิ์เข้าใช้งานระบบ — กรุณากด "สมัครใช้งานครั้งแรก" หรือติดต่อ Super Admin ส่วนกลาง',
+      };
+    }
+
+    const displayName = (fbUser.displayName || email.split('@')[0] || 'Super Admin').slice(0, 120);
+    const bootstrapPayload = {
+      uid: fbUser.uid,
+      name: displayName,
+      displayName,
+      email,
+      role: 'super_admin' as RbacRole,
+      region: 'central' as RbacRegion,
+      status: 'active' as RbacUserStatus,
+      regionScope: 'all' as RegionScopeValue,
+      ...(fbUser.photoURL ? { photoURL: fbUser.photoURL.slice(0, 500) } : {}),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      lastLoginAt: serverTimestamp(),
+    };
+    try {
+      await setDoc(userRef, bootstrapPayload);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `users/${fbUser.uid}`);
+    }
+    const created: RbacUserProfile = {
+      uid: fbUser.uid,
+      name: displayName,
+      displayName,
+      email,
+      role: 'super_admin',
+      region: 'central',
+      status: 'active',
+      photoURL: fbUser.photoURL || undefined,
+      regionScope: 'all',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      lastLoginAt: new Date().toISOString(),
+    };
+    cachedRbacProfile = created;
+    return { profile: created };
   }
 
-  return user;
+  const data = snap.data() || {};
+  const needsLegacyUpgrade =
+    isBootstrapAdmin && (!data.name || !data.role || !data.region || !data.status);
+
+  if (needsLegacyUpgrade) {
+    const displayName = String(
+      data.name || data.displayName || fbUser.displayName || email.split('@')[0] || 'Super Admin'
+    ).slice(0, 120);
+    try {
+      await updateDoc(userRef, {
+        uid: fbUser.uid,
+        name: displayName,
+        displayName,
+        role: 'super_admin',
+        region: 'central',
+        status: 'active',
+        regionScope: 'all',
+        lastLoginAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      console.warn('Could not upgrade legacy admin profile:', err);
+    }
+    const upgraded: RbacUserProfile = {
+      uid: fbUser.uid,
+      name: displayName,
+      displayName,
+      email,
+      role: 'super_admin',
+      region: 'central',
+      status: 'active',
+      photoURL: typeof data.photoURL === 'string' ? data.photoURL : fbUser.photoURL || undefined,
+      regionScope: 'all',
+      createdAt: toIsoStringSafe(data.createdAt),
+      updatedAt: new Date().toISOString(),
+      lastLoginAt: new Date().toISOString(),
+    };
+    cachedRbacProfile = upgraded;
+    return { profile: upgraded };
+  }
+
+  const profile = parseUserProfileDoc(fbUser.uid, data);
+
+  if (profile.status !== 'active') {
+    await signOut(auth);
+    cachedRbacProfile = null;
+    return {
+      profile: null,
+      gateState: {
+        status: 'suspended',
+        email,
+        emailVerified: fbUser.emailVerified,
+        message: 'บัญชีผู้ใช้งานนี้ถูกระงับการใช้งาน (Suspended) กรุณาติดต่อผู้ดูแลระบบส่วนกลาง',
+      },
+      errorMessage: 'บัญชีผู้ใช้งานนี้ถูกระงับการใช้งาน (Suspended) กรุณาติดต่อผู้ดูแลระบบส่วนกลาง',
+    };
+  }
+
+  if (updateLastLogin) {
+    try {
+      await updateDoc(userRef, {
+        lastLoginAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      profile.lastLoginAt = new Date().toISOString();
+    } catch (err) {
+      console.warn('Could not update lastLoginAt:', err);
+    }
+  }
+
+  cachedRbacProfile = profile;
+  return { profile };
+}
+
+export async function signInWithEmailPassword(
+  rawEmail: string,
+  password: string
+): Promise<AuthResolveResult> {
+  const email = normalizeEmail(rawEmail);
+  if (!email || !isValidEmailFormat(email)) {
+    throw new Error('กรุณากรอกอีเมลให้ถูกต้อง');
+  }
+  if (!password) {
+    throw new Error('กรุณากรอกรหัสผ่าน');
+  }
+
+  let credential;
+  try {
+    credential = await signInWithEmailAndPassword(auth, email, password);
+  } catch (err) {
+    throw new Error(formatAuthErrorThai(err));
+  }
+
+  const result = await resolveAndValidateRbacProfile(credential.user, true);
+
+  if (result.profile) {
+    void logActivity({
+      action: 'LOGIN',
+      module: 'auth',
+      targetId: result.profile.uid,
+      region: result.profile.role === 'super_admin' ? 'central' : result.profile.region,
+      details: `เข้าสู่ระบบด้วย Email/Password (${result.profile.email})`,
+    });
+  }
+
+  return result;
+}
+
+export async function signInWithGoogleAccount(): Promise<AuthResolveResult> {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  let credential;
+  try {
+    credential = await signInWithPopup(auth, provider);
+  } catch (err) {
+    throw new Error(formatAuthErrorThai(err));
+  }
+
+  const result = await resolveAndValidateRbacProfile(credential.user, true);
+
+  if (result.profile) {
+    void logActivity({
+      action: 'LOGIN_GOOGLE',
+      module: 'auth',
+      targetId: result.profile.uid,
+      region: result.profile.role === 'super_admin' ? 'central' : result.profile.region,
+      details: `เข้าสู่ระบบด้วย Google (${result.profile.email})`,
+    });
+  }
+
+  return result;
+}
+
+export async function registerFirstTimeAccount(params: {
+  name: string;
+  email: string;
+  phone: string;
+  employeeId?: string;
+  requestedRegion: RbacRegion;
+  password: string;
+}): Promise<AuthRegistrationGateState> {
+  const name = params.name.trim().slice(0, 120);
+  const email = normalizeEmail(params.email);
+  const phone = params.phone.trim().slice(0, 30);
+  const employeeId = (params.employeeId || '').trim().slice(0, 40);
+
+  if (!name) throw new Error('กรุณากรอกชื่อ-นามสกุล');
+  if (!isValidEmailFormat(email) || !email.endsWith('@gmail.com')) {
+    throw new Error('กรุณาใช้อีเมล @gmail.com ในการสมัครใช้งานเท่านั้น');
+  }
+  if (phone.length < 6) throw new Error('กรุณากรอกเบอร์โทรศัพท์ให้ถูกต้อง');
+  if (params.password.length < 8) {
+    throw new Error('รหัสผ่านต้องมีความยาวอย่างน้อย 8 ตัวอักษร');
+  }
+  if ((params.password.match(/[A-Za-z]/g) || []).length < 3) {
+    throw new Error('รหัสผ่านต้องมีตัวอักษรภาษาอังกฤษอย่างน้อย 3 ตัว');
+  }
+
+  let credential;
+  try {
+    credential = await createUserWithEmailAndPassword(auth, email, params.password);
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code || '')
+        : '';
+    if (code === 'auth/email-already-in-use') {
+      throw new Error('อีเมลนี้ถูกสมัครใช้งานแล้ว กรุณาเข้าสู่ระบบเพื่อตรวจสอบสถานะหรือกด "ลืมรหัสผ่าน"');
+    }
+    throw new Error(formatAuthErrorThai(err));
+  }
+
+  const newUid = credential.user.uid;
+  registrationInProgressUid = newUid;
+
+  try {
+    try {
+      await sendEmailVerification(credential.user);
+    } catch (verifyErr) {
+      console.warn('Could not send email verification:', verifyErr);
+    }
+
+    const reqRef = doc(db, 'registration_requests', newUid);
+    // NEVER store passwords in Firestore! Role and approval fields are strictly null.
+    await setDoc(reqRef, {
+      uid: newUid,
+      name,
+      email,
+      phone,
+      employeeId,
+      requestedRegion: params.requestedRegion,
+      approvedRegion: null,
+      role: null,
+      status: 'pending',
+      rejectionReason: null,
+      createdAt: serverTimestamp(),
+      reviewedAt: null,
+      reviewedBy: null,
+    });
+
+    const createdRecord: RegistrationRequestRecord = {
+      id: newUid,
+      uid: newUid,
+      name,
+      email,
+      phone,
+      employeeId,
+      requestedRegion: params.requestedRegion,
+      approvedRegion: null,
+      role: null,
+      status: 'pending',
+      rejectionReason: null,
+      createdAt: new Date().toISOString(),
+      reviewedAt: null,
+      reviewedBy: null,
+    };
+
+    cachedRbacProfile = null;
+    return {
+      status: 'pending',
+      email,
+      emailVerified: credential.user.emailVerified,
+      request: createdRecord,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `registration_requests/${newUid}`);
+  } finally {
+    registrationInProgressUid = null;
+  }
+}
+
+export async function resendVerificationEmailForCurrentUser(): Promise<void> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('กรุณาเข้าสู่ระบบด้วยอีเมลที่สมัครไว้ก่อนส่งอีเมลยืนยัน');
+  try {
+    await sendEmailVerification(user);
+  } catch (err) {
+    throw new Error(formatAuthErrorThai(err));
+  }
+}
+
+export async function refreshCurrentAuthStatus(): Promise<AuthResolveResult> {
+  const user = auth.currentUser;
+  if (!user) {
+    return { profile: null };
+  }
+  try {
+    await reload(user);
+  } catch (err) {
+    console.warn('Could not reload auth user:', err);
+  }
+  return resolveAndValidateRbacProfile(user, true);
+}
+
+export async function sendPasswordReset(rawEmail: string): Promise<void> {
+  const email = normalizeEmail(rawEmail);
+  if (!email || !isValidEmailFormat(email)) {
+    throw new Error('กรุณากรอกอีเมลให้ถูกต้อง');
+  }
+  try {
+    await sendPasswordResetEmail(auth, email);
+  } catch (err) {
+    throw new Error(formatAuthErrorThai(err));
+  }
 }
 
 export async function signOutUser(): Promise<void> {
+  if (auth.currentUser && cachedRbacProfile) {
+    try {
+      await logActivity({
+        action: 'LOGOUT',
+        module: 'auth',
+        targetId: auth.currentUser.uid,
+        region: cachedRbacProfile.role === 'super_admin' ? 'central' : cachedRbacProfile.region,
+        details: `ออกจากระบบ (${cachedRbacProfile.email})`,
+      });
+    } catch {
+      // Ignore log error on logout
+    }
+  }
+  cachedRbacProfile = null;
   await signOut(auth);
 }
+
+export function subscribeToAuthState(
+  onResolved: (
+    profile: RbacUserProfile | null,
+    errorMessage?: string,
+    gateState?: AuthRegistrationGateState | null
+  ) => void
+): () => void {
+  return onAuthStateChanged(auth, async (fbUser) => {
+    if (!fbUser) {
+      cachedRbacProfile = null;
+      onResolved(null, undefined, null);
+      return;
+    }
+    if (registrationInProgressUid === fbUser.uid) {
+      return;
+    }
+    try {
+      const result = await resolveAndValidateRbacProfile(fbUser, false);
+      onResolved(result.profile, result.errorMessage, result.gateState || null);
+    } catch (err) {
+      cachedRbacProfile = null;
+      const msg = err instanceof Error ? err.message : String(err);
+      onResolved(null, msg, null);
+    }
+  });
+}
+
+// ============================================================================
+// Super Admin Registration Approval Queue
+// ============================================================================
+
+export function subscribeRegistrationRequests(
+  onData: (requests: RegistrationRequestRecord[]) => void,
+  onError?: (errorMessage: string) => void
+): () => void {
+  const q = query(collection(db, 'registration_requests'), limit(300));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items = snapshot.docs
+        .map((d) => parseRegistrationRequestDoc(d.id, d.data()))
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      onData(items);
+    },
+    (error) => {
+      const msg = formatFirestoreErrorThai(error);
+      console.error('Registration requests subscription error:', error);
+      onError?.(msg);
+    }
+  );
+}
+
+export async function approveRegistrationRequest(params: {
+  requestId: string;
+  uid: string;
+  name: string;
+  email: string;
+  approvedRegion: RbacRegion;
+  role: RbacRole;
+}): Promise<void> {
+  if (!cachedRbacProfile || cachedRbacProfile.role !== 'super_admin') {
+    throw new Error('เฉพาะ Super Admin ส่วนกลางเท่านั้นที่อนุมัติคำขอสมัครใช้งานได้');
+  }
+
+  const reqRef = doc(db, 'registration_requests', params.requestId);
+  const userRef = doc(db, 'users', params.uid);
+  const existingUserSnap = await getDoc(userRef).catch(() => null);
+
+  const batch = writeBatch(db);
+  batch.update(reqRef, {
+    status: 'approved',
+    approvedRegion: params.approvedRegion,
+    role: params.role,
+    rejectionReason: null,
+    reviewedAt: serverTimestamp(),
+    reviewedBy: cachedRbacProfile.email.slice(0, 160),
+  });
+
+  if (existingUserSnap && existingUserSnap.exists()) {
+    batch.update(userRef, {
+      name: params.name.trim().slice(0, 120),
+      displayName: params.name.trim().slice(0, 120),
+      role: params.role,
+      region: params.approvedRegion,
+      status: 'active',
+      regionScope: mapRegionScopeFromRbac(params.role, params.approvedRegion),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    batch.set(userRef, {
+      uid: params.uid,
+      name: params.name.trim().slice(0, 120),
+      displayName: params.name.trim().slice(0, 120),
+      email: normalizeEmail(params.email),
+      role: params.role,
+      region: params.approvedRegion,
+      status: 'active',
+      regionScope: mapRegionScopeFromRbac(params.role, params.approvedRegion),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      lastLoginAt: null,
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `registration_requests/${params.requestId}`);
+  }
+
+  void logActivity({
+    action: 'APPROVE_REGISTRATION',
+    module: 'registrations',
+    targetId: params.requestId,
+    region: params.approvedRegion,
+    details: `อนุมัติการสมัคร ${params.name} (${params.email}) บทบาท ${params.role} ภูมิภาค ${params.approvedRegion}`,
+  });
+}
+
+export async function rejectRegistrationRequest(params: {
+  requestId: string;
+  name: string;
+  email: string;
+  requestedRegion: RbacRegion;
+  rejectionReason: string;
+}): Promise<void> {
+  if (!cachedRbacProfile || cachedRbacProfile.role !== 'super_admin') {
+    throw new Error('เฉพาะ Super Admin ส่วนกลางเท่านั้นที่ปฏิเสธคำขอได้');
+  }
+  const reason = params.rejectionReason.trim().slice(0, 400);
+  if (!reason) {
+    throw new Error('กรุณาระบุเหตุผลการไม่อนุมัติ');
+  }
+
+  try {
+    await updateDoc(doc(db, 'registration_requests', params.requestId), {
+      status: 'rejected',
+      approvedRegion: null,
+      role: null,
+      rejectionReason: reason,
+      reviewedAt: serverTimestamp(),
+      reviewedBy: cachedRbacProfile.email.slice(0, 160),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `registration_requests/${params.requestId}`);
+  }
+
+  void logActivity({
+    action: 'REJECT_REGISTRATION',
+    module: 'registrations',
+    targetId: params.requestId,
+    region: params.requestedRegion,
+    details: `ปฏิเสธการสมัคร ${params.name} (${params.email}) เหตุผล: ${reason}`,
+  });
+}
+
+// ============================================================================
+// Activity Logging (Immutable RBAC Audit Trail)
+// ============================================================================
+
+export async function logActivity(params: {
+  action: string;
+  module: string;
+  targetId: string;
+  region?: RbacRegion | 'all';
+  details?: string;
+}): Promise<void> {
+  const currentUser = auth.currentUser;
+  const profile = cachedRbacProfile;
+  if (!currentUser || !profile) return;
+
+  const effectiveRegion: RbacRegion | 'all' =
+    profile.role === 'super_admin'
+      ? params.region || 'central'
+      : profile.region;
+
+  try {
+    await addDoc(collection(db, 'activity_logs'), {
+      userId: currentUser.uid,
+      userName: String(profile.name || profile.email || 'ผู้ใช้งาน').slice(0, 120),
+      action: String(params.action || 'ACTION').slice(0, 80),
+      module: String(params.module || 'system').slice(0, 60),
+      targetId: String(params.targetId || '').slice(0, 128),
+      region: effectiveRegion,
+      ...(params.details ? { details: String(params.details).slice(0, 400) } : {}),
+      timestamp: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn('Could not write activity_logs entry:', err);
+  }
+}
+
+export function subscribeActivityLogs(
+  profile: RbacUserProfile,
+  onData: (logs: ActivityLogRecord[]) => void,
+  onError?: (errorMessage: string) => void
+): () => void {
+  const isSuper = profile.role === 'super_admin';
+  const q = isSuper
+    ? query(collection(db, 'activity_logs'), limit(250))
+    : query(
+        collection(db, 'activity_logs'),
+        where('region', '==', profile.region),
+        limit(250)
+      );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: ActivityLogRecord[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          userId: String(data.userId || ''),
+          userName: String(data.userName || '-'),
+          action: String(data.action || '-'),
+          module: String(data.module || '-'),
+          targetId: String(data.targetId || ''),
+          region: (data.region as RbacRegion | 'all') || 'central',
+          details: typeof data.details === 'string' ? data.details : undefined,
+          timestamp: toIsoStringSafe(data.timestamp) || new Date().toISOString(),
+        };
+      });
+      items.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+      onData(items);
+    },
+    (error) => {
+      const msg = formatFirestoreErrorThai(error);
+      console.error('Activity logs subscription error:', error);
+      onError?.(msg);
+    }
+  );
+}
+
+// ============================================================================
+// User Management (Super Admin Only)
+// ============================================================================
+
+export function subscribeRbacUsers(
+  onData: (users: RbacUserProfile[]) => void,
+  onError?: (errorMessage: string) => void
+): () => void {
+  const q = query(collection(db, 'users'), limit(500));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const users = snapshot.docs
+        .map((d) => parseUserProfileDoc(d.id, d.data()))
+        .sort((a, b) => a.name.localeCompare(b.name, 'th'));
+      onData(users);
+    },
+    (error) => {
+      const msg = formatFirestoreErrorThai(error);
+      console.error('Users subscription error:', error);
+      onError?.(msg);
+    }
+  );
+}
+
+export async function createRbacUserAccount(params: {
+  name: string;
+  email: string;
+  role: RbacRole;
+  region: RbacRegion;
+  status: RbacUserStatus;
+}): Promise<{ uid: string; emailSent: boolean }> {
+  if (!cachedRbacProfile || cachedRbacProfile.role !== 'super_admin') {
+    throw new Error('เฉพาะ Super Admin เท่านั้นที่สามารถสร้างบัญชีผู้ใช้งานได้');
+  }
+  const email = normalizeEmail(params.email);
+  const name = params.name.trim().slice(0, 120);
+  if (!name) throw new Error('กรุณากรอกชื่อ-นามสกุลผู้ใช้งาน');
+  if (!isValidEmailFormat(email)) throw new Error('รูปแบบอีเมลไม่ถูกต้อง');
+
+  // Create Firebase Auth account on isolated secondary app with random password,
+  // then immediately email a password-setup link so Admin never knows/stores passwords.
+  const secAuth = getProvisionerAuth();
+  const tempPassword = generateSecureTempPassword();
+  let newUid = '';
+  let emailSent = false;
+
+  try {
+    const cred = await createUserWithEmailAndPassword(secAuth, email, tempPassword);
+    newUid = cred.user.uid;
+    try {
+      await sendPasswordResetEmail(secAuth, email);
+      emailSent = true;
+    } catch (resetErr) {
+      console.warn('Password setup email could not be sent automatically:', resetErr);
+    }
+    await signOut(secAuth);
+  } catch (err) {
+    try {
+      await signOut(secAuth);
+    } catch {
+      // ignore
+    }
+    throw new Error(formatAuthErrorThai(err));
+  }
+
+  const userRef = doc(db, 'users', newUid);
+  try {
+    await setDoc(userRef, {
+      uid: newUid,
+      name,
+      displayName: name,
+      email,
+      role: params.role,
+      region: params.region,
+      status: params.status,
+      regionScope: mapRegionScopeFromRbac(params.role, params.region),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      lastLoginAt: null,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `users/${newUid}`);
+  }
+
+  void logActivity({
+    action: 'CREATE_USER',
+    module: 'users',
+    targetId: newUid,
+    region: params.region,
+    details: `สร้างผู้ใช้งาน ${name} (${email}) บทบาท ${params.role} สถานะ ${params.status}`,
+  });
+
+  return { uid: newUid, emailSent };
+}
+
+export async function linkExistingAuthUserProfile(params: {
+  uid: string;
+  name: string;
+  email: string;
+  role: RbacRole;
+  region: RbacRegion;
+  status: RbacUserStatus;
+}): Promise<void> {
+  if (!cachedRbacProfile || cachedRbacProfile.role !== 'super_admin') {
+    throw new Error('เฉพาะ Super Admin เท่านั้นที่สามารถกำหนดสิทธิ์ผู้ใช้งานได้');
+  }
+  const uid = params.uid.trim();
+  const email = normalizeEmail(params.email);
+  const name = params.name.trim().slice(0, 120);
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) {
+    throw new Error('UID ไม่ถูกต้อง (ใช้เฉพาะตัวอักษรภาษาอังกฤษ ตัวเลข _ และ -)');
+  }
+  if (!name) throw new Error('กรุณากรอกชื่อ-นามสกุลผู้ใช้งาน');
+  if (!isValidEmailFormat(email)) throw new Error('รูปแบบอีเมลไม่ถูกต้อง');
+
+  try {
+    await setDoc(doc(db, 'users', uid), {
+      uid,
+      name,
+      displayName: name,
+      email,
+      role: params.role,
+      region: params.region,
+      status: params.status,
+      regionScope: mapRegionScopeFromRbac(params.role, params.region),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      lastLoginAt: null,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `users/${uid}`);
+  }
+
+  void logActivity({
+    action: 'LINK_USER_PROFILE',
+    module: 'users',
+    targetId: uid,
+    region: params.region,
+    details: `ผูกสิทธิ์ UID สำหรับ ${name} (${email}) บทบาท ${params.role}`,
+  });
+}
+
+export async function updateRbacUserProfile(
+  uid: string,
+  updates: {
+    name?: string;
+    role?: RbacRole;
+    region?: RbacRegion;
+    status?: RbacUserStatus;
+  }
+): Promise<void> {
+  if (!cachedRbacProfile || cachedRbacProfile.role !== 'super_admin') {
+    throw new Error('เฉพาะ Super Admin เท่านั้นที่สามารถแก้ไขสิทธิ์ผู้ใช้งานได้');
+  }
+
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (updates.name !== undefined) {
+    const cleanName = updates.name.trim().slice(0, 120);
+    if (!cleanName) throw new Error('ชื่อ-นามสกุลห้ามว่าง');
+    payload.name = cleanName;
+    payload.displayName = cleanName;
+  }
+  if (updates.role !== undefined) payload.role = updates.role;
+  if (updates.region !== undefined) payload.region = updates.region;
+  if (updates.status !== undefined) payload.status = updates.status;
+  if (updates.role !== undefined && updates.region !== undefined) {
+    payload.regionScope = mapRegionScopeFromRbac(updates.role, updates.region);
+  }
+
+  try {
+    await updateDoc(doc(db, 'users', uid), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+  }
+
+  const action =
+    updates.status === 'inactive'
+      ? 'SUSPEND_USER'
+      : updates.status === 'active'
+      ? 'ACTIVATE_USER'
+      : 'UPDATE_USER';
+
+  void logActivity({
+    action,
+    module: 'users',
+    targetId: uid,
+    region: updates.region || 'central',
+    details: `อัปเดตสิทธิ์ผู้ใช้งาน ${updates.name || uid} ${updates.role ? `role=${updates.role} ` : ''}${updates.region ? `region=${updates.region} ` : ''}${updates.status ? `status=${updates.status}` : ''}`.trim(),
+  });
+}
+
+export async function deleteRbacUserProfile(
+  uid: string,
+  targetName: string,
+  targetRegion: RbacRegion
+): Promise<void> {
+  if (!cachedRbacProfile || cachedRbacProfile.role !== 'super_admin') {
+    throw new Error('เฉพาะ Super Admin เท่านั้นที่สามารถลบผู้ใช้งานได้');
+  }
+  if (auth.currentUser?.uid === uid) {
+    throw new Error('ไม่สามารถลบบัญชีผู้ดูแลระบบที่กำลังใช้งานอยู่ได้');
+  }
+
+  try {
+    await deleteDoc(doc(db, 'users', uid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}`);
+  }
+
+  void logActivity({
+    action: 'DELETE_USER',
+    module: 'users',
+    targetId: uid,
+    region: targetRegion,
+    details: `ลบสิทธิ์ผู้ใช้งาน ${targetName} (${uid})`,
+  });
+}
+
+// ============================================================================
+// Legacy Compatibility Helpers (Keep Existing Call Sites Clean)
+// ============================================================================
 
 export async function loadUserRegionProfile(
   uid: string
 ): Promise<StoredUserAccessProfile | null> {
-  const path = `users/${uid}`;
   try {
     const snap = await getDoc(doc(db, 'users', uid));
     if (!snap.exists()) return null;
-    const data = snap.data();
+    const profile = parseUserProfileDoc(uid, snap.data());
     return {
-      uid: String(data.uid || uid),
-      email: String(data.email || ''),
-      displayName: String(data.displayName || 'ผู้ใช้งาน'),
-      photoURL: typeof data.photoURL === 'string' ? data.photoURL : undefined,
-      regionScope: (data.regionScope as RegionScopeValue) || 'all',
+      uid: profile.uid,
+      email: profile.email,
+      displayName: profile.name,
+      photoURL: profile.photoURL,
+      regionScope: mapRegionScopeFromRbac(profile.role, profile.region),
     };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
+  } catch {
+    return null;
   }
 }
 
 export async function saveUserRegionProfile(
-  user: User,
-  regionScope: RegionScopeValue
+  _user: AuthorizedUserSession,
+  _regionScope: RegionScopeValue
 ): Promise<void> {
-  const path = `users/${user.uid}`;
-  const safeDisplayName = (user.displayName || user.email?.split('@')[0] || 'ผู้ใช้งาน').slice(0, 120);
-  const safeEmail = (user.email || '').slice(0, 160);
-  const safePhoto = user.photoURL ? user.photoURL.slice(0, 500) : undefined;
-
-  try {
-    const docRef = doc(db, 'users', user.uid);
-    const existing = await getDoc(docRef);
-
-    if (existing.exists()) {
-      const updatePayload: Record<string, unknown> = {
-        displayName: safeDisplayName,
-        regionScope,
-        updatedAt: serverTimestamp(),
-      };
-      if (safePhoto) {
-        updatePayload.photoURL = safePhoto;
-      }
-      await updateDoc(docRef, updatePayload);
-    } else {
-      const createPayload: Record<string, unknown> = {
-        uid: user.uid,
-        email: safeEmail,
-        displayName: safeDisplayName,
-        regionScope,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      if (safePhoto) {
-        createPayload.photoURL = safePhoto;
-      }
-      await setDoc(docRef, createPayload);
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  // Region & role are now strictly controlled by Super Admin in Firestore RBAC.
+  // Non-admin users cannot self-change regionScope/role.
 }
+
+// ============================================================================
+// Quotations Firestore Engine
+// ============================================================================
 
 export type QuotationApprovalStatus =
   | 'pending_approval'
@@ -276,107 +1335,89 @@ function sanitizeQuotationFormData(
   formData: QuotationStoredFormData
 ): QuotationStoredFormData {
   return {
-    hospitalName: String(formData.hospitalName || '').trim().slice(0, 160),
-    hospitalAddress: String(formData.hospitalAddress || '').trim().slice(0, 300),
+    hospitalName: String(formData.hospitalName || '-').trim().slice(0, 160) || '-',
+    hospitalAddress: String(formData.hospitalAddress || '-').trim().slice(0, 300) || '-',
     hospitalTaxId: String(formData.hospitalTaxId || '').trim().slice(0, 30),
-    quotationNumber: String(formData.quotationNumber || '').trim().slice(0, 40),
+    quotationNumber: String(formData.quotationNumber || 'QT-DRAFT').trim().slice(0, 40) || 'QT-DRAFT',
     issueDate: String(formData.issueDate || '').trim().slice(0, 60),
-    agencyName: String(formData.agencyName || '').trim().slice(0, 160),
-    serviceName: String(formData.serviceName || '').trim().slice(0, 160),
-    unitName: String(formData.unitName || '').trim().slice(0, 30),
+    agencyName: String(formData.agencyName || '-').trim().slice(0, 160) || '-',
+    serviceName: String(formData.serviceName || '-').trim().slice(0, 160) || '-',
+    unitName: String(formData.unitName || 'งาน').trim().slice(0, 30) || 'งาน',
     serviceVolumeText: String(formData.serviceVolumeText || '').trim().slice(0, 120),
     servicePeriodText: String(formData.servicePeriodText || '').trim().slice(0, 120),
     deliveryMethodText: String(formData.deliveryMethodText || '').trim().slice(0, 120),
     contractTypeText: String(formData.contractTypeText || '').trim().slice(0, 120),
-    quantity: String(formData.quantity || '1').trim().slice(0, 30),
-    unitPrice: String(formData.unitPrice || '0').trim().slice(0, 30),
+    quantity: String(formData.quantity || '1').trim().slice(0, 30) || '1',
+    unitPrice: String(formData.unitPrice || '0').trim().slice(0, 30) || '0',
     manualSubtotalEnabled: Boolean(formData.manualSubtotalEnabled),
     manualSubtotal: String(formData.manualSubtotal || '').trim().slice(0, 30),
     budgetLimit: String(formData.budgetLimit || '').trim().slice(0, 30),
-    vatMode: 'exempt',
-    customVatAmount: '0.00',
-    amName: String(formData.amName || '').trim().slice(0, 120),
-    amPhone: String(formData.amPhone || '').trim().slice(0, 40),
-    amEmail: String(formData.amEmail || '').trim().slice(0, 160),
+    vatMode: formData.vatMode === 'vat7' || formData.vatMode === 'custom' ? formData.vatMode : 'exempt',
+    customVatAmount: String(formData.customVatAmount || '0.00').trim().slice(0, 30),
+    amName: String(formData.amName || '-').trim().slice(0, 120) || '-',
+    amPhone: String(formData.amPhone || '-').trim().slice(0, 40) || '-',
+    amEmail: String(formData.amEmail || '-').trim().slice(0, 160) || '-',
   };
 }
 
 export function subscribeQuotations(
-  uid: string,
+  _uid: string,
   canListAll: boolean,
   onData: (records: QuotationFirestoreRecord[]) => void,
   onError?: (errorMessage: string) => void
 ): () => void {
-  const path = 'quotations';
-  let activeUnsub: (() => void) | null = null;
-  let isDisposed = false;
+  const fbUser = auth.currentUser;
+  if (!fbUser) {
+    onData([]);
+    return () => {};
+  }
 
-  const attachListener = (useListAll: boolean) => {
-    if (isDisposed) return;
-    if (activeUnsub) {
-      activeUnsub();
-      activeUnsub = null;
+  const profile = cachedRbacProfile;
+  const isSuper = canListAll || profile?.role === 'super_admin';
+  const allowedThaiRegions = profile
+    ? getThaiRegionsForRbac(profile.role, profile.region)
+    : ALL_THAI_REGIONS;
+
+  const q = isSuper
+    ? query(collection(db, 'quotations'), limit(300))
+    : query(
+        collection(db, 'quotations'),
+        where('region', 'in', allowedThaiRegions),
+        limit(300)
+      );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const records: QuotationFirestoreRecord[] = snapshot.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: String(data.id || d.id),
+          quotationNumber: String(data.quotationNumber || ''),
+          sequenceNumber: Number(data.sequenceNumber || 1),
+          region: (data.region as ThaiRegionName) || 'ภาคกลาง',
+          createdByUid: String(data.createdByUid || ''),
+          createdByEmail: String(data.createdByEmail || ''),
+          createdByName: String(data.createdByName || ''),
+          status: (data.status as QuotationApprovalStatus) || 'pending_approval',
+          formData: data.formData as QuotationStoredFormData,
+          centralPreparerName: String(data.centralPreparerName || 'ชัยวัฒน์ โฉมศรี'),
+          centralApproverName: String(data.centralApproverName || 'คุณภาณุพล นฤสิงห์สำราญ'),
+          reviewNote: typeof data.reviewNote === 'string' ? data.reviewNote : undefined,
+          approvedByEmail: typeof data.approvedByEmail === 'string' ? data.approvedByEmail : undefined,
+          approvedByName: typeof data.approvedByName === 'string' ? data.approvedByName : undefined,
+          approvedAtLabel: typeof data.approvedAtLabel === 'string' ? data.approvedAtLabel : undefined,
+        };
+      });
+      records.sort((a, b) => b.sequenceNumber - a.sequenceNumber);
+      onData(records);
+    },
+    (error) => {
+      const msg = formatFirestoreErrorThai(error);
+      console.error('Quotations subscription error:', error);
+      onError?.(msg);
     }
-
-    const q = useListAll
-      ? query(collection(db, path))
-      : query(collection(db, path), where('createdByUid', '==', uid));
-
-    activeUnsub = onSnapshot(
-      q,
-      (snapshot) => {
-        const items: QuotationFirestoreRecord[] = snapshot.docs.map((docSnap) => {
-          const d = docSnap.data();
-          return {
-            id: String(d.id || docSnap.id),
-            quotationNumber: String(d.quotationNumber || ''),
-            sequenceNumber: Number(d.sequenceNumber || 0),
-            region: (d.region as ThaiRegionName) || 'ภาคกลาง',
-            createdByUid: String(d.createdByUid || ''),
-            createdByEmail: String(d.createdByEmail || ''),
-            createdByName: String(d.createdByName || ''),
-            status: (d.status as QuotationApprovalStatus) || 'pending_approval',
-            formData: d.formData as QuotationStoredFormData,
-            centralPreparerName: String(d.centralPreparerName || 'ชัยวัฒน์ โฉมศรี'),
-            centralApproverName: String(d.centralApproverName || 'คุณภาณุพล นฤสิงห์สำราญ'),
-            reviewNote: typeof d.reviewNote === 'string' ? d.reviewNote : undefined,
-            approvedByEmail:
-              typeof d.approvedByEmail === 'string' ? d.approvedByEmail : undefined,
-            approvedByName:
-              typeof d.approvedByName === 'string' ? d.approvedByName : undefined,
-            approvedAtLabel:
-              typeof d.approvedAtLabel === 'string' ? d.approvedAtLabel : undefined,
-          };
-        });
-        items.sort((a, b) => b.sequenceNumber - a.sequenceNumber);
-        onData(items);
-      },
-      (error) => {
-        const errCode = (error as { code?: string })?.code || '';
-        if (useListAll && errCode === 'permission-denied') {
-          attachListener(false);
-          return;
-        }
-        console.error('Quotation subscription error:', error);
-        onError?.(error.message);
-        try {
-          handleFirestoreError(error, OperationType.LIST, path);
-        } catch {
-          // Already surfaced via onError callback without crashing snapshot listener
-        }
-      }
-    );
-  };
-
-  attachListener(canListAll);
-
-  return () => {
-    isDisposed = true;
-    if (activeUnsub) {
-      activeUnsub();
-      activeUnsub = null;
-    }
-  };
+  );
 }
 
 export async function submitQuotationToCentral(params: {
@@ -388,19 +1429,24 @@ export async function submitQuotationToCentral(params: {
   centralPreparerName?: string;
   centralApproverName?: string;
 }): Promise<string> {
-  const user = auth.currentUser;
-  if (!user || !user.email) {
-    throw new Error('กรุณาเข้าสู่ระบบด้วยบัญชี Gmail ก่อนส่งคำขออนุมัติ');
+  const fbUser = auth.currentUser;
+  const profile = cachedRbacProfile;
+  if (!fbUser || !fbUser.email || !profile) {
+    throw new Error('กรุณาเข้าสู่ระบบก่อนส่งใบเสนอราคา');
+  }
+  if (profile.role === 'viewer') {
+    throw new Error('สิทธิ์ Viewer ไม่สามารถสร้างหรือแก้ไขใบเสนอราคาได้');
   }
 
-  const recordId = params.existingId || `qt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  const path = `quotations/${recordId}`;
-  const docRef = doc(db, 'quotations', recordId);
+  const recordId = sanitizeHospitalDocId(
+    params.existingId || `qt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+  );
   const cleanForm = sanitizeQuotationFormData(params.formData);
+  const docRef = doc(db, 'quotations', recordId);
 
-  try {
-    const existingSnap = params.existingId ? await getDoc(docRef) : null;
-    if (existingSnap && existingSnap.exists()) {
+  const existingSnap = await getDoc(docRef);
+  if (existingSnap.exists()) {
+    try {
       await updateDoc(docRef, {
         quotationNumber: params.quotationNumber.slice(0, 40),
         sequenceNumber: Math.max(1, Math.floor(params.sequenceNumber)),
@@ -409,15 +1455,19 @@ export async function submitQuotationToCentral(params: {
         formData: cleanForm,
         updatedAt: serverTimestamp(),
       });
-    } else {
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `quotations/${recordId}`);
+    }
+  } else {
+    try {
       await setDoc(docRef, {
         id: recordId,
         quotationNumber: params.quotationNumber.slice(0, 40),
         sequenceNumber: Math.max(1, Math.floor(params.sequenceNumber)),
         region: params.region,
-        createdByUid: user.uid,
-        createdByEmail: user.email.slice(0, 160),
-        createdByName: (user.displayName || user.email.split('@')[0] || 'AM ภูมิภาค').slice(0, 120),
+        createdByUid: fbUser.uid,
+        createdByEmail: normalizeEmail(fbUser.email),
+        createdByName: String(profile.name || fbUser.email).slice(0, 120),
         status: 'pending_approval',
         formData: cleanForm,
         centralPreparerName: (params.centralPreparerName || 'ชัยวัฒน์ โฉมศรี').slice(0, 120),
@@ -425,11 +1475,20 @@ export async function submitQuotationToCentral(params: {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `quotations/${recordId}`);
     }
-    return recordId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
   }
+
+  void logActivity({
+    action: existingSnap.exists() ? 'UPDATE_QUOTATION' : 'CREATE_QUOTATION',
+    module: 'quotations',
+    targetId: recordId,
+    region: thaiRegionToRbacRegion(params.region),
+    details: `ส่งใบเสนอราคา ${params.quotationNumber} (${cleanForm.hospitalName})`,
+  });
+
+  return recordId;
 }
 
 export async function approveQuotationByCentral(params: {
@@ -440,80 +1499,72 @@ export async function approveQuotationByCentral(params: {
   reviewNote?: string;
   formData?: QuotationStoredFormData;
 }): Promise<void> {
-  const user = auth.currentUser;
-  if (!user || !user.email) {
-    throw new Error('กรุณาเข้าสู่ระบบด้วยบัญชี Gmail ส่วนกลาง');
+  const fbUser = auth.currentUser;
+  const profile = cachedRbacProfile;
+  if (!fbUser || !fbUser.email || !profile || profile.role !== 'super_admin') {
+    throw new Error('เฉพาะ Super Admin ส่วนกลางเท่านั้นที่อนุมัติใบเสนอราคาได้');
   }
-  const path = `quotations/${params.id}`;
+
+  const recordId = sanitizeHospitalDocId(params.id);
+  const payload: Record<string, unknown> = {
+    status: 'approved',
+    centralPreparerName: params.centralPreparerName.trim().slice(0, 120) || 'ชัยวัฒน์ โฉมศรี',
+    centralApproverName: params.centralApproverName.trim().slice(0, 120) || 'คุณภาณุพล นฤสิงห์สำราญ',
+    approvedByEmail: normalizeEmail(fbUser.email),
+    approvedByName: String(profile.name || fbUser.email).slice(0, 120),
+    approvedAtLabel: params.approvedAtLabel.slice(0, 80),
+    reviewNote: (params.reviewNote || '').trim().slice(0, 400),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.formData) {
+    payload.formData = sanitizeQuotationFormData(params.formData);
+  }
+
   try {
-    const payload: Record<string, unknown> = {
-      status: 'approved',
-      centralPreparerName: params.centralPreparerName.trim().slice(0, 120) || 'ชัยวัฒน์ โฉมศรี',
-      centralApproverName: params.centralApproverName.trim().slice(0, 120) || 'คุณภาณุพล นฤสิงห์สำราญ',
-      approvedByEmail: user.email.slice(0, 160),
-      approvedByName: (user.displayName || user.email.split('@')[0] || 'Admin ส่วนกลาง').slice(0, 120),
-      approvedAtLabel: params.approvedAtLabel.slice(0, 80),
-      reviewNote: (params.reviewNote || '').trim().slice(0, 400),
-      updatedAt: serverTimestamp(),
-    };
-    if (params.formData) {
-      payload.formData = sanitizeQuotationFormData(params.formData);
-    }
-    await updateDoc(doc(db, 'quotations', params.id), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    await updateDoc(doc(db, 'quotations', recordId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `quotations/${recordId}`);
   }
+
+  void logActivity({
+    action: 'APPROVE_QUOTATION',
+    module: 'quotations',
+    targetId: recordId,
+    region: 'central',
+    details: `อนุมัติใบเสนอราคา ${recordId}`,
+  });
 }
 
 export async function requestQuotationRevisionByCentral(params: {
   id: string;
   reviewNote: string;
 }): Promise<void> {
-  const path = `quotations/${params.id}`;
+  if (!cachedRbacProfile || cachedRbacProfile.role !== 'super_admin') {
+    throw new Error('เฉพาะ Super Admin ส่วนกลางเท่านั้นที่ส่งกลับแก้ไขได้');
+  }
+  const recordId = sanitizeHospitalDocId(params.id);
   try {
-    await updateDoc(doc(db, 'quotations', params.id), {
+    await updateDoc(doc(db, 'quotations', recordId), {
       status: 'revision_requested',
       reviewNote: params.reviewNote.trim().slice(0, 400),
       updatedAt: serverTimestamp(),
     });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `quotations/${recordId}`);
   }
+
+  void logActivity({
+    action: 'REVISE_QUOTATION',
+    module: 'quotations',
+    targetId: recordId,
+    region: 'central',
+    details: `ส่งกลับแก้ไขใบเสนอราคา ${recordId}: ${params.reviewNote.slice(0, 120)}`,
+  });
 }
 
-const VALID_THAI_REGIONS: ReadonlyArray<ThaiRegionName> = [
-  'ภาคกลาง',
-  'ภาคเหนือ',
-  'ภาคตะวันออกเฉียงเหนือ',
-  'ภาคตะวันออก',
-  'ภาคตะวันตก',
-  'ภาคใต้',
-];
-
-const VALID_STATUS_RISKS: ReadonlyArray<HospitalContract['statusRisk']> = [
-  'critical',
-  'warning',
-  'normal',
-  'over_budget',
-];
-
-function stripUndefinedDeep<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value
-      .filter((item) => item !== undefined)
-      .map((item) => stripUndefinedDeep(item)) as unknown as T;
-  }
-  if (value !== null && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (v !== undefined) {
-        out[k] = stripUndefinedDeep(v);
-      }
-    }
-    return out as T;
-  }
-  return value;
-}
+// ============================================================================
+// Hospitals Firestore Persistence (Zero Data Loss, Strict RBAC Region Rules)
+// ============================================================================
 
 export function sanitizeHospitalDocId(rawId: string, fallbackIndex = 0): string {
   const cleaned = String(rawId || '')
@@ -524,148 +1575,132 @@ export function sanitizeHospitalDocId(rawId: string, fallbackIndex = 0): string 
   return `hosp-${Date.now()}-${fallbackIndex}`;
 }
 
-function safeNum(val: unknown): number {
-  const n = Number(val);
-  return Number.isFinite(n) ? n : 0;
-}
-
-function safeStr(val: unknown, maxLen: number, fallback = ''): string {
-  const s = typeof val === 'string' ? val : val == null ? fallback : String(val);
+function safeStr(v: unknown, maxLen: number, fallback = ''): string {
+  const s = v === undefined || v === null ? fallback : String(v);
   return s.slice(0, maxLen);
 }
 
-function buildHospitalFirestorePayload(
+function safeNum(v: unknown, fallback = 0): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function safeThaiRegion(v: unknown): ThaiRegionName {
+  const s = String(v || '');
+  if (ALL_THAI_REGIONS.includes(s as ThaiRegionName)) {
+    return s as ThaiRegionName;
+  }
+  return 'ภาคกลาง';
+}
+
+function stripUndefined<T extends Record<string, unknown>>(obj: T): T {
+  const out: Record<string, unknown> = {};
+  Object.entries(obj).forEach(([k, v]) => {
+    if (v !== undefined) out[k] = v;
+  });
+  return out as T;
+}
+
+function sanitizeHospitalPayload(
   hospital: HospitalContract,
+  docId: string,
   ownerUid: string,
   ownerEmail: string,
-  createdAtValue: unknown,
-  fallbackIndex = 0
-): { docId: string; payload: Record<string, unknown> } {
-  const docId = sanitizeHospitalDocId(hospital.id, fallbackIndex);
-  const region: ThaiRegionName = VALID_THAI_REGIONS.includes(hospital.region)
-    ? hospital.region
-    : 'ภาคกลาง';
-  const statusRisk: HospitalContract['statusRisk'] = VALID_STATUS_RISKS.includes(hospital.statusRisk)
-    ? hospital.statusRisk
-    : 'normal';
+  createdAtValue: unknown
+): Record<string, unknown> {
+  const addr = hospital.address || {
+    fullAddress: '',
+    subdistrict: '-',
+    district: '-',
+    province: hospital.province || '',
+    postalCode: '',
+  };
 
-  const cleanAttachedFiles: AttachedFileItem[] = (Array.isArray(hospital.attachedFiles)
-    ? hospital.attachedFiles
-    : []
-  )
-    .slice(0, 50)
-    .map((f, idx) =>
-      stripUndefinedDeep({
-        id: safeStr(f?.id, 128, `file-${idx}`),
-        name: safeStr(f?.name, 200, 'document'),
-        category: f?.category || 'เอกสารแนบท้ายอื่น ๆ',
-        fileSize: safeStr(f?.fileSize, 40, '-'),
-        uploadDate: safeStr(f?.uploadDate, 60, '-'),
-        uploadedBy: safeStr(f?.uploadedBy, 120, 'Admin'),
-        ...(typeof f?.fileUrl === 'string' && f.fileUrl.length <= 200000
-          ? { fileUrl: f.fileUrl }
-          : {}),
-      })
-    );
+  const docs = hospital.documents || ({} as HospitalContract['documents']);
+  const qt = docs.qt || ({} as NonNullable<HospitalContract['documents']['qt']>);
+  const po = docs.po || ({} as NonNullable<HospitalContract['documents']['po']>);
+  const tor = docs.tor || ({} as NonNullable<HospitalContract['documents']['tor']>);
+  const ca = docs.contractAgreement || ({} as NonNullable<HospitalContract['documents']['contractAgreement']>);
 
-  const cleanAuditLogs: AuditLogEntry[] = (Array.isArray(hospital.auditLogs)
-    ? hospital.auditLogs
-    : []
-  )
-    .slice(0, 100)
-    .map((log, idx) =>
-      stripUndefinedDeep({
-        id: safeStr(log?.id, 128, `audit-${idx}`),
-        timestamp: safeStr(log?.timestamp, 80, '-'),
-        editorName: safeStr(log?.editorName, 160, 'Admin'),
-        editorRole: safeStr(log?.editorRole, 120, 'Admin'),
-        action: log?.action || 'แก้ไขข้อมูลสัญญา',
-        changesSummary: safeStr(log?.changesSummary, 500, '-'),
-        ...(log?.details ? { details: stripUndefinedDeep(log.details) } : {}),
-      })
-    );
-
-  const docsQt = hospital.documents?.qt;
-  const docsPo = hospital.documents?.po;
-  const docsTor = hospital.documents?.tor;
-  const docsContract = hospital.documents?.contractAgreement;
-  const docsMemo = hospital.documents?.memo;
-
-  const cleanDocuments: Record<string, unknown> = {
+  const documentsObj: Record<string, unknown> = {
     qt: {
-      docNumber: safeStr(docsQt?.docNumber, 80, '-'),
-      date: safeStr(docsQt?.date, 40, '-'),
-      amount: safeNum(docsQt?.amount),
-      title: safeStr(docsQt?.title, 200, '-'),
-      status: docsQt?.status || 'อนุมัติแล้ว',
-      approvedBy: safeStr(docsQt?.approvedBy, 120, '-'),
-      itemsCount: safeNum(docsQt?.itemsCount),
-      unitPricePerTrip: safeNum(docsQt?.unitPricePerTrip),
+      docNumber: safeStr(qt.docNumber, 80),
+      date: safeStr(qt.date, 40),
+      amount: safeNum(qt.amount),
+      title: safeStr(qt.title, 200),
+      status: safeStr(qt.status, 40, 'รออนุมัติ'),
+      approvedBy: safeStr(qt.approvedBy, 120),
+      itemsCount: safeNum(qt.itemsCount, 1),
+      unitPricePerTrip: safeNum(qt.unitPricePerTrip),
     },
     po: {
-      docNumber: safeStr(docsPo?.docNumber, 80, '-'),
-      date: safeStr(docsPo?.date, 40, '-'),
-      amount: safeNum(docsPo?.amount),
-      title: safeStr(docsPo?.title, 200, '-'),
-      status: docsPo?.status || 'ออกใบสั่งซื้อแล้ว',
-      disbursementPeriod: safeStr(docsPo?.disbursementPeriod, 80, '-'),
-      paymentTerms: safeStr(docsPo?.paymentTerms, 120, '-'),
+      docNumber: safeStr(po.docNumber, 80),
+      date: safeStr(po.date, 40),
+      amount: safeNum(po.amount),
+      title: safeStr(po.title, 200),
+      status: safeStr(po.status, 40, 'รอลงนาม'),
+      disbursementPeriod: safeStr(po.disbursementPeriod, 80),
+      paymentTerms: safeStr(po.paymentTerms, 120),
     },
     tor: {
-      docNumber: safeStr(docsTor?.docNumber, 80, '-'),
-      version: safeStr(docsTor?.version, 40, '-'),
-      effectiveDate: safeStr(docsTor?.effectiveDate, 40, '-'),
-      scopeSummary: safeStr(docsTor?.scopeSummary, 400, '-'),
-      serviceRadiusKm: safeNum(docsTor?.serviceRadiusKm),
-      slaHours: safeNum(docsTor?.slaHours),
-      penaltyPerLateHour: safeNum(docsTor?.penaltyPerLateHour),
+      docNumber: safeStr(tor.docNumber, 80),
+      version: safeStr(tor.version, 40, '1.0'),
+      effectiveDate: safeStr(tor.effectiveDate, 40),
+      scopeSummary: safeStr(tor.scopeSummary, 500),
+      serviceRadiusKm: safeNum(tor.serviceRadiusKm),
+      slaHours: safeNum(tor.slaHours),
+      penaltyPerLateHour: safeNum(tor.penaltyPerLateHour),
     },
     contractAgreement: {
-      contractNumber: safeStr(docsContract?.contractNumber, 80, '-'),
-      signedDate: safeStr(docsContract?.signedDate, 40, '-'),
-      effectiveStartDate: safeStr(docsContract?.effectiveStartDate, 40, '-'),
-      effectiveEndDate: safeStr(docsContract?.effectiveEndDate, 40, '-'),
-      stampDutyNumber: safeStr(docsContract?.stampDutyNumber, 80, '-'),
+      contractNumber: safeStr(ca.contractNumber, 80),
+      signedDate: safeStr(ca.signedDate, 40),
+      effectiveStartDate: safeStr(ca.effectiveStartDate, 40),
+      effectiveEndDate: safeStr(ca.effectiveEndDate, 40),
+      stampDutyNumber: safeStr(ca.stampDutyNumber, 80),
     },
   };
 
-  if (docsMemo) {
-    cleanDocuments.memo = stripUndefinedDeep({
-      docNumber: safeStr(docsMemo.docNumber, 80, '-'),
-      date: safeStr(docsMemo.date, 40, '-'),
-      subject: safeStr(docsMemo.subject, 200, '-'),
-      department: safeStr(docsMemo.department, 120, '-'),
-      amount: safeNum(docsMemo.amount),
-      status: docsMemo.status || 'อนุมัติแล้ว',
-      ...(docsMemo.approvedBy !== undefined
-        ? { approvedBy: safeStr(docsMemo.approvedBy, 120) }
-        : {}),
-    });
+  if (docs.memo) {
+    documentsObj.memo = {
+      docNumber: safeStr(docs.memo.docNumber, 80),
+      date: safeStr(docs.memo.date, 40),
+      subject: safeStr(docs.memo.subject, 240),
+      department: safeStr(docs.memo.department, 120, 'ฝ่ายบริหารทั่วไป/งานพัสดุ'),
+      amount: safeNum(docs.memo.amount),
+      status: safeStr(docs.memo.status, 40, 'รอลงนาม'),
+      approvedBy: safeStr(docs.memo.approvedBy, 120),
+    };
   }
 
-  const payload: Record<string, unknown> = {
+  const riskRaw = String(hospital.statusRisk || 'normal');
+  const statusRisk =
+    riskRaw === 'critical' || riskRaw === 'warning' || riskRaw === 'over_budget'
+      ? riskRaw
+      : 'normal';
+
+  const base: Record<string, unknown> = {
     id: docId,
     ownerUid,
     ownerEmail,
     hcode: safeStr(hospital.hcode, 40),
     cusCode: safeStr(hospital.cusCode, 60),
     contractNumber: safeStr(hospital.contractNumber, 80),
-    name: safeStr(hospital.name, 200) || 'ไม่ระบุชื่อโรงพยาบาล',
-    hospitalType: safeStr(hospital.hospitalType, 60, 'รพ.ทั่วไป (S/M1)'),
-    contractCategory: safeStr(hospital.contractCategory, 120, 'สัญญาจ้าง'),
+    name: safeStr(hospital.name, 200, 'โรงพยาบาล').trim() || 'โรงพยาบาล',
+    hospitalType: safeStr(hospital.hospitalType, 60),
+    contractCategory: safeStr(hospital.contractCategory, 120),
     contractStartDate: safeStr(hospital.contractStartDate, 40),
     contractExpiryDate: safeStr(hospital.contractExpiryDate, 40),
     contractDuration: safeStr(hospital.contractDuration, 60),
     daysUntilExpiry: safeNum(hospital.daysUntilExpiry),
-    contractStatus: safeStr(hospital.contractStatus, 60, 'มีผลบังคับใช้ (Active)'),
+    contractStatus: safeStr(hospital.contractStatus, 60),
     province: safeStr(hospital.province, 80),
-    region,
+    region: safeThaiRegion(hospital.region),
     address: {
-      fullAddress: safeStr(hospital.address?.fullAddress, 400),
-      subdistrict: safeStr(hospital.address?.subdistrict, 100),
-      district: safeStr(hospital.address?.district, 100),
-      province: safeStr(hospital.address?.province || hospital.province, 80),
-      postalCode: safeStr(hospital.address?.postalCode, 20),
+      fullAddress: safeStr(addr.fullAddress, 400),
+      subdistrict: safeStr(addr.subdistrict, 100, '-'),
+      district: safeStr(addr.district, 100, '-'),
+      province: safeStr(addr.province, 80),
+      postalCode: safeStr(addr.postalCode, 20),
     },
     hospitalPhone: safeStr(hospital.hospitalPhone, 60),
     hospitalDirector: safeStr(hospital.hospitalDirector, 120),
@@ -681,690 +1716,299 @@ function buildHospitalFirestorePayload(
     amPhone: safeStr(hospital.amPhone, 60),
     amEmail: safeStr(hospital.amEmail, 160),
     statusRisk,
-    legalStatus: safeStr(hospital.legalStatus, 80, 'ปกติ (สมบูรณ์)'),
-    stampDutyStatus: safeStr(hospital.stampDutyStatus, 80, 'รอชำระอากร'),
+    legalStatus: safeStr(hospital.legalStatus, 80),
+    stampDutyStatus: safeStr(hospital.stampDutyStatus, 80),
     monthlyTransactions: safeNum(hospital.monthlyTransactions),
-    lastUpdated: safeStr(hospital.lastUpdated, 80, 'อัปเดตล่าสุด'),
-    documents: cleanDocuments,
+    lastUpdated: safeStr(hospital.lastUpdated, 80),
+    documents: documentsObj,
     createdAt: createdAtValue,
     updatedAt: serverTimestamp(),
   };
 
-  if (cleanAttachedFiles.length > 0) {
-    payload.attachedFiles = cleanAttachedFiles;
+  if (hospital.healthDistrict) base.healthDistrict = safeStr(hospital.healthDistrict, 60);
+  if (hospital.contractBillingType === 'annual_budget' || hospital.contractBillingType === 'monthly_billing') {
+    base.contractBillingType = hospital.contractBillingType;
   }
-  if (cleanAuditLogs.length > 0) {
-    payload.auditLogs = cleanAuditLogs;
-  }
-
-  if (hospital.healthDistrict !== undefined) {
-    payload.healthDistrict = safeStr(hospital.healthDistrict, 60);
-  }
-  if (
-    hospital.contractBillingType === 'annual_budget' ||
-    hospital.contractBillingType === 'monthly_billing'
-  ) {
-    payload.contractBillingType = hospital.contractBillingType;
-  }
-  if (hospital.fiscalYear === '2570') {
-    payload.fiscalYear = '2570';
-  }
+  if (hospital.fiscalYear === '2570') base.fiscalYear = '2570';
   if (
     hospital.procurementDocKind === 'contract' ||
     hospital.procurementDocKind === 'po' ||
     hospital.procurementDocKind === 'memo'
   ) {
-    payload.procurementDocKind = hospital.procurementDocKind;
+    base.procurementDocKind = hospital.procurementDocKind;
   }
-  if (typeof hospital.hasPendingChanges === 'boolean') {
-    payload.hasPendingChanges = hospital.hasPendingChanges;
+  if (typeof hospital.hasPendingChanges === 'boolean') base.hasPendingChanges = hospital.hasPendingChanges;
+  if (hospital.pendingChangeId) base.pendingChangeId = safeStr(hospital.pendingChangeId, 128);
+  if (hospital.serviceUsageStatus === 'active' || hospital.serviceUsageStatus === 'cancelled') {
+    base.serviceUsageStatus = hospital.serviceUsageStatus;
   }
-  if (hospital.pendingChangeId !== undefined) {
-    payload.pendingChangeId = safeStr(hospital.pendingChangeId, 128);
-  }
-  if (
-    hospital.serviceUsageStatus === 'active' ||
-    hospital.serviceUsageStatus === 'cancelled'
-  ) {
-    payload.serviceUsageStatus = hospital.serviceUsageStatus;
-  }
-  if (hospital.cancelledDate !== undefined) {
-    payload.cancelledDate = safeStr(hospital.cancelledDate, 40);
-  }
-  if (hospital.cancelledReason !== undefined) {
-    payload.cancelledReason = safeStr(hospital.cancelledReason, 300);
-  }
-  if (hospital.alertType !== undefined) {
-    payload.alertType = safeStr(hospital.alertType, 80);
-  }
-  if (hospital.alertDescription !== undefined) {
-    payload.alertDescription = safeStr(hospital.alertDescription, 400);
-  }
-  if (hospital.systemRecommendation !== undefined) {
-    payload.systemRecommendation = safeStr(hospital.systemRecommendation, 400);
-  }
-  if (typeof hospital.hasBankGuarantee === 'boolean') {
-    payload.hasBankGuarantee = hospital.hasBankGuarantee;
-  }
-  if (hospital.bankGuarantee) {
-    const bg: BankGuaranteeInfo = hospital.bankGuarantee;
-    payload.bankGuarantee = stripUndefinedDeep({
-      bgNumber: safeStr(bg.bgNumber, 80),
-      bankName: safeStr(bg.bankName, 120),
-      guaranteeAmount: safeNum(bg.guaranteeAmount),
-      guaranteePercent: safeNum(bg.guaranteePercent),
-      ...(bg.invitationDocNumber !== undefined
-        ? { invitationDocNumber: safeStr(bg.invitationDocNumber, 120) }
-        : {}),
-      issueDate: safeStr(bg.issueDate, 40),
-      expiryDate: safeStr(bg.expiryDate, 40),
-      status: bg.status,
-      ...(bg.fileName !== undefined ? { fileName: safeStr(bg.fileName, 200) } : {}),
-      ...(bg.fileSize !== undefined ? { fileSize: safeStr(bg.fileSize, 40) } : {}),
-      ...(bg.fileUrl !== undefined && bg.fileUrl.length <= 200000
-        ? { fileUrl: bg.fileUrl }
-        : {}),
-      ...(bg.uploadedAt !== undefined ? { uploadedAt: safeStr(bg.uploadedAt, 80) } : {}),
-      ...(bg.uploadedBy !== undefined ? { uploadedBy: safeStr(bg.uploadedBy, 120) } : {}),
-      ...(bg.notes !== undefined ? { notes: safeStr(bg.notes, 300) } : {}),
-    });
-  }
+  if (hospital.cancelledDate) base.cancelledDate = safeStr(hospital.cancelledDate, 40);
+  if (hospital.cancelledReason) base.cancelledReason = safeStr(hospital.cancelledReason, 300);
+  if (hospital.alertType) base.alertType = safeStr(hospital.alertType, 80);
+  if (hospital.alertDescription) base.alertDescription = safeStr(hospital.alertDescription, 400);
+  if (hospital.systemRecommendation) base.systemRecommendation = safeStr(hospital.systemRecommendation, 400);
+  if (typeof hospital.hasBankGuarantee === 'boolean') base.hasBankGuarantee = hospital.hasBankGuarantee;
+
   if (hospital.stampPaymentEvidence) {
-    const ev: StampPaymentEvidence = hospital.stampPaymentEvidence;
-    payload.stampPaymentEvidence = stripUndefinedDeep({
-      paymentMethod: ev.paymentMethod,
-      receiptOrSerialNumber: safeStr(ev.receiptOrSerialNumber, 120),
-      paidAmount: safeNum(ev.paidAmount),
-      paidAt: safeStr(ev.paidAt, 80),
-      paidBy: safeStr(ev.paidBy, 120),
-      os9FileName: safeStr(ev.os9FileName, 200),
-      ...(ev.os9FileDataUrl !== undefined && ev.os9FileDataUrl.length <= 200000
-        ? { os9FileDataUrl: ev.os9FileDataUrl }
-        : {}),
-      receiptFileName: safeStr(ev.receiptFileName, 200),
-      ...(ev.receiptFileDataUrl !== undefined && ev.receiptFileDataUrl.length <= 200000
-        ? { receiptFileDataUrl: ev.receiptFileDataUrl }
-        : {}),
-      ...(ev.notes !== undefined ? { notes: safeStr(ev.notes, 300) } : {}),
+    base.stampPaymentEvidence = stripUndefined({
+      paymentMethod: hospital.stampPaymentEvidence.paymentMethod,
+      receiptOrSerialNumber: hospital.stampPaymentEvidence.receiptOrSerialNumber,
+      paidAmount: hospital.stampPaymentEvidence.paidAmount,
+      paidAt: hospital.stampPaymentEvidence.paidAt,
+      paidBy: hospital.stampPaymentEvidence.paidBy,
+      os9FileName: hospital.stampPaymentEvidence.os9FileName,
+      os9FileDataUrl: hospital.stampPaymentEvidence.os9FileDataUrl,
+      receiptFileName: hospital.stampPaymentEvidence.receiptFileName,
+      receiptFileDataUrl: hospital.stampPaymentEvidence.receiptFileDataUrl,
+      notes: hospital.stampPaymentEvidence.notes,
     });
+  }
+
+  if (hospital.bankGuarantee) {
+    base.bankGuarantee = stripUndefined({
+      bgNumber: hospital.bankGuarantee.bgNumber,
+      bankName: hospital.bankGuarantee.bankName,
+      guaranteeAmount: hospital.bankGuarantee.guaranteeAmount,
+      guaranteePercent: hospital.bankGuarantee.guaranteePercent,
+      invitationDocNumber: hospital.bankGuarantee.invitationDocNumber,
+      issueDate: hospital.bankGuarantee.issueDate,
+      expiryDate: hospital.bankGuarantee.expiryDate,
+      status: hospital.bankGuarantee.status,
+      fileName: hospital.bankGuarantee.fileName,
+      fileSize: hospital.bankGuarantee.fileSize,
+      fileUrl: hospital.bankGuarantee.fileUrl,
+      uploadedAt: hospital.bankGuarantee.uploadedAt,
+      uploadedBy: hospital.bankGuarantee.uploadedBy,
+      notes: hospital.bankGuarantee.notes,
+    });
+  }
+
+  if (Array.isArray(hospital.attachedFiles)) {
+    base.attachedFiles = hospital.attachedFiles.slice(0, 50).map((f) => stripUndefined({ ...f }));
   }
   if (Array.isArray(hospital.monthlyBillings)) {
-    const cleanBillings: MonthlyBillingRecord[] = hospital.monthlyBillings
-      .slice(0, 200)
-      .map((b, idx) =>
-        stripUndefinedDeep({
-          id: safeStr(b?.id, 128, `bill-${idx}`),
-          month: safeStr(b?.month, 40),
-          invoiceNumber: safeStr(b?.invoiceNumber, 80),
-          billingDate: safeStr(b?.billingDate, 40),
-          amount: safeNum(b?.amount),
-          tripsCount: safeNum(b?.tripsCount),
-          status: b?.status || 'หักจากวงเงินแล้ว',
-          source: b?.source || 'manual',
-          ...(b?.deductedAt !== undefined ? { deductedAt: safeStr(b.deductedAt, 80) } : {}),
-          ...(b?.deductedBy !== undefined ? { deductedBy: safeStr(b.deductedBy, 120) } : {}),
-          ...(b?.sheetRowIndex !== undefined ? { sheetRowIndex: safeNum(b.sheetRowIndex) } : {}),
-          ...(b?.notes !== undefined ? { notes: safeStr(b.notes, 300) } : {}),
-        })
-      );
-    if (cleanBillings.length > 0) {
-      payload.monthlyBillings = cleanBillings;
-    }
+    base.monthlyBillings = hospital.monthlyBillings.slice(0, 200).map((b) => stripUndefined({ ...b }));
+  }
+  if (Array.isArray(hospital.auditLogs)) {
+    base.auditLogs = hospital.auditLogs.slice(0, 100).map((l) => stripUndefined({ ...l }));
   }
 
-  return { docId, payload };
-}
-
-function docDataToHospitalContract(docId: string, d: Record<string, unknown>): HospitalContract {
-  const {
-    ownerUid: _ownerUid,
-    ownerEmail: _ownerEmail,
-    createdAt: _createdAt,
-    updatedAt: _updatedAt,
-    ...rest
-  } = d;
-  return {
-    ...(rest as unknown as HospitalContract),
-    attachedFiles: Array.isArray(rest.attachedFiles)
-      ? (rest.attachedFiles as AttachedFileItem[])
-      : [],
-    monthlyBillings: Array.isArray(rest.monthlyBillings)
-      ? (rest.monthlyBillings as MonthlyBillingRecord[])
-      : [],
-    auditLogs: Array.isArray(rest.auditLogs) ? (rest.auditLogs as AuditLogEntry[]) : [],
-    id: String(rest.id || docId),
-  };
+  return base;
 }
 
 export function subscribeHospitals(
-  uid: string,
+  _uid: string,
   canListAll: boolean,
   onData: (records: HospitalContract[]) => void,
   onError?: (errorMessage: string) => void
 ): () => void {
-  const path = 'hospitals';
-  let activeUnsub: (() => void) | null = null;
-  let isDisposed = false;
+  const fbUser = auth.currentUser;
+  if (!fbUser) {
+    onData([]);
+    return () => {};
+  }
 
-  const attachListener = (useListAll: boolean) => {
-    if (isDisposed) return;
-    if (activeUnsub) {
-      activeUnsub();
-      activeUnsub = null;
+  const profile = cachedRbacProfile;
+  const isSuper = canListAll || profile?.role === 'super_admin';
+  const allowedThaiRegions = profile
+    ? getThaiRegionsForRbac(profile.role, profile.region)
+    : ALL_THAI_REGIONS;
+
+  const q = isSuper
+    ? query(collection(db, 'hospitals'), limit(1500))
+    : query(
+        collection(db, 'hospitals'),
+        where('region', 'in', allowedThaiRegions),
+        limit(1500)
+      );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const records: HospitalContract[] = snapshot.docs.map((d) => {
+        const data = d.data() as unknown as HospitalContract;
+        return {
+          ...data,
+          id: data.id || d.id,
+          attachedFiles: Array.isArray(data.attachedFiles) ? data.attachedFiles : [],
+          monthlyBillings: Array.isArray(data.monthlyBillings) ? data.monthlyBillings : [],
+          auditLogs: Array.isArray(data.auditLogs) ? data.auditLogs : [],
+        };
+      });
+      records.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'th'));
+      onData(records);
+    },
+    (error) => {
+      const msg = formatFirestoreErrorThai(error);
+      console.error('Hospitals subscription error:', error);
+      onError?.(msg);
     }
-
-    const q = useListAll
-      ? query(collection(db, path))
-      : query(collection(db, path), where('ownerUid', '==', uid));
-
-    activeUnsub = onSnapshot(
-      q,
-      (snapshot) => {
-        const mapped = snapshot.docs.map((docSnap) => {
-          const d = docSnap.data() as Record<string, unknown>;
-          const updatedAtObj = d.updatedAt as { toMillis?: () => number } | undefined;
-          const sortTs =
-            updatedAtObj && typeof updatedAtObj.toMillis === 'function'
-              ? updatedAtObj.toMillis()
-              : 0;
-          return {
-            sortTs,
-            hospital: docDataToHospitalContract(docSnap.id, d),
-          };
-        });
-        mapped.sort((a, b) => b.sortTs - a.sortTs || a.hospital.name.localeCompare(b.hospital.name, 'th'));
-        onData(mapped.map((m) => m.hospital));
-      },
-      (error) => {
-        const errCode = (error as { code?: string })?.code || '';
-        if (useListAll && errCode === 'permission-denied') {
-          attachListener(false);
-          return;
-        }
-        console.error('Hospitals subscription error:', error);
-        onError?.(error.message);
-        try {
-          handleFirestoreError(error, OperationType.LIST, path);
-        } catch {
-          // Already surfaced via onError callback
-        }
-      }
-    );
-  };
-
-  attachListener(canListAll);
-
-  return () => {
-    isDisposed = true;
-    if (activeUnsub) {
-      activeUnsub();
-      activeUnsub = null;
-    }
-  };
-}
-
-const CENTRAL_ADMIN_EMAILS = new Set([
-  'ronnakorn2558@gmail.com',
-  'ronnakornbuntam@gmail.com',
-]);
-
-export function isCentralAdminEmail(email?: string | null): boolean {
-  if (!email) return false;
-  return CENTRAL_ADMIN_EMAILS.has(email.trim().toLowerCase());
-}
-
-async function fetchExistingHospitalMetaMap(
-  uid: string
-): Promise<Map<string, { ownerUid: string; ownerEmail: string; createdAt: unknown }>> {
-  const metaMap = new Map<string, { ownerUid: string; ownerEmail: string; createdAt: unknown }>();
-  const colRef = collection(db, 'hospitals');
-  let snap;
-  try {
-    snap = await getDocs(query(colRef));
-  } catch (listErr) {
-    console.warn('Admin list query failed, falling back to ownerUid filter:', listErr);
-    if (isCentralAdminEmail(auth.currentUser?.email)) {
-      handleFirestoreError(listErr, OperationType.LIST, 'hospitals');
-    }
-    snap = await getDocs(query(colRef, where('ownerUid', '==', uid)));
-  }
-  snap.docs.forEach((docSnap) => {
-    const d = docSnap.data();
-    metaMap.set(docSnap.id, {
-      ownerUid: String(d.ownerUid || uid),
-      ownerEmail: String(d.ownerEmail || auth.currentUser?.email || ''),
-      createdAt: d.createdAt,
-    });
-  });
-  return metaMap;
-}
-
-function toHospitalUpdatePayload(payload: Record<string, unknown>): Record<string, unknown> {
-  const { id: _id, ownerUid: _ownerUid, ownerEmail: _ownerEmail, createdAt: _createdAt, ...updatable } =
-    payload;
-  if (!('attachedFiles' in updatable)) {
-    updatable.attachedFiles = deleteField();
-  }
-  if (!('monthlyBillings' in updatable)) {
-    updatable.monthlyBillings = deleteField();
-  }
-  if (!('auditLogs' in updatable)) {
-    updatable.auditLogs = deleteField();
-  }
-  return updatable;
+  );
 }
 
 export async function saveSingleHospitalToFirestore(
   hospital: HospitalContract
 ): Promise<void> {
-  const user = auth.currentUser;
-  if (!user || !user.email) {
-    throw new Error('กรุณาเข้าสู่ระบบด้วยบัญชี Gmail ก่อนบันทึกข้อมูลโรงพยาบาล');
+  const fbUser = auth.currentUser;
+  const profile = cachedRbacProfile;
+  if (!fbUser || !fbUser.email || !profile) {
+    throw new Error('กรุณาเข้าสู่ระบบก่อนบันทึกข้อมูล');
+  }
+  if (profile.role === 'viewer') {
+    throw new Error('สิทธิ์ Viewer เป็นโหมดอ่านอย่างเดียว ไม่สามารถบันทึกข้อมูลได้');
   }
 
   const docId = sanitizeHospitalDocId(hospital.id);
-  const path = `hospitals/${docId}`;
   const docRef = doc(db, 'hospitals', docId);
 
+  let existingData: DocumentData | null = null;
   try {
-    const existingSnap = await getDoc(docRef);
-    const existingData = existingSnap.exists() ? existingSnap.data() : null;
-    const ownerUid = existingData ? String(existingData.ownerUid || user.uid) : user.uid;
-    const ownerEmail = existingData
-      ? String(existingData.ownerEmail || user.email)
-      : user.email.slice(0, 160);
-    const createdAtValue = existingData?.createdAt ?? serverTimestamp();
+    const snap = await getDoc(docRef);
+    if (snap.exists()) existingData = snap.data();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `hospitals/${docId}`);
+  }
 
-    const { payload } = buildHospitalFirestorePayload(
-      { ...hospital, id: docId },
-      ownerUid,
-      ownerEmail,
-      createdAtValue
+  const ownerUid = existingData?.ownerUid ? String(existingData.ownerUid) : fbUser.uid;
+  const ownerEmail = existingData?.ownerEmail
+    ? String(existingData.ownerEmail)
+    : normalizeEmail(fbUser.email);
+  const createdAtValue = existingData?.createdAt ?? serverTimestamp();
+
+  const payload = sanitizeHospitalPayload(
+    hospital,
+    docId,
+    ownerUid,
+    ownerEmail,
+    createdAtValue
+  );
+
+  try {
+    await setDoc(docRef, payload);
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      existingData ? OperationType.UPDATE : OperationType.CREATE,
+      `hospitals/${docId}`
     );
-
-    if (existingSnap.exists()) {
-      await updateDoc(docRef, toHospitalUpdatePayload(payload));
-    } else {
-      await setDoc(docRef, payload);
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export function formatFirestoreErrorThai(error: unknown): string {
-  const raw = error instanceof Error ? error.message : String(error || '');
-  if (raw.startsWith('ไม่มีสิทธิ์บันทึกข้อมูลลงฐานข้อมูล') || raw.startsWith('ยังไม่ได้ยืนยันตัวตน Firebase Auth')) {
-    return raw;
-  }
-  let innerMsg = raw;
-  let opInfo = '';
-  try {
-    const parsed = JSON.parse(raw) as {
-      error?: string;
-      operationType?: string;
-      path?: string;
-      authInfo?: { emailVerified?: boolean | null };
-    };
-    if (parsed && typeof parsed.error === 'string') {
-      innerMsg = parsed.error;
-      const parts = [
-        parsed.operationType ? `op=${parsed.operationType}` : '',
-        parsed.path ? `path=${parsed.path}` : '',
-        parsed.authInfo?.emailVerified !== undefined
-          ? `verified=${String(parsed.authInfo.emailVerified)}`
-          : '',
-      ].filter(Boolean);
-      if (parts.length > 0) {
-        opInfo = ` [${parts.join(', ')}]`;
-      }
-    }
-  } catch {
-    // raw is already plain text
   }
 
-  const lower = innerMsg.toLowerCase();
-  if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
-    return `ไม่มีสิทธิ์บันทึกข้อมูลลงฐานข้อมูล (permission-denied) — กรุณาตรวจสอบว่าเข้าสู่ระบบด้วยบัญชี Gmail ส่วนกลางที่ยืนยันอีเมลแล้ว (${auth.currentUser?.email || 'ยังไม่เข้าสู่ระบบ'})${opInfo}`;
-  }
-  if (lower.includes('unauthenticated') || lower.includes('เข้าสู่ระบบด้วยบัญชี gmail')) {
-    return 'ยังไม่ได้ยืนยันตัวตน Firebase Auth กรุณาออกจากระบบแล้วเข้าสู่ระบบด้วย Gmail ใหม่อีกครั้ง (unauthenticated)';
-  }
-  if (lower.includes('offline') || lower.includes('unavailable') || lower.includes('network') || lower.includes('failed to fetch')) {
-    return 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ฐานข้อมูลได้ในขณะนี้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่อีกครั้ง (unavailable)';
-  }
-  if (lower.includes('resource-exhausted') || lower.includes('maximum') || lower.includes('too large')) {
-    return `ขนาดข้อมูลหรือจำนวนรายการเกินขีดจำกัดต่อรอบ (${innerMsg})`;
-  }
-  if (lower.includes('invalid-argument') || lower.includes('unsupported field value')) {
-    return `รูปแบบข้อมูลบางคอลัมน์ไม่ถูกต้องสำหรับการบันทึก (${innerMsg})`;
-  }
-  return `บันทึกข้อมูลเข้าสู่ฐานข้อมูลไม่สำเร็จ (${innerMsg || 'unknown error'})`;
-}
-
-function diagnoseHospitalCreateChecks(
-  payload: Record<string, unknown>,
-  hospitalId: string,
-  authUid: string,
-  authEmail: string
-): string[] {
-  const failures: string[] = [];
-  const checkStr = (key: string, max: number, min = 0) => {
-    const v = payload[key];
-    if (typeof v !== 'string') failures.push(`${key}:not-string(${typeof v})`);
-    else if (v.length < min || v.length > max) failures.push(`${key}:len=${v.length}(expected ${min}..${max})`);
-  };
-  const checkOptStr = (key: string, max: number) => {
-    if (!(key in payload)) return;
-    const v = payload[key];
-    if (typeof v !== 'string') failures.push(`${key}:not-string(${typeof v})`);
-    else if (v.length > max) failures.push(`${key}:len=${v.length}(expected <=${max})`);
-  };
-  const checkNum = (key: string) => {
-    const v = payload[key];
-    if (typeof v !== 'number' || !Number.isFinite(v)) failures.push(`${key}:not-num(${String(v)})`);
-  };
-
-  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(hospitalId)) failures.push(`hospitalId:invalid(${hospitalId})`);
-  if (payload.id !== hospitalId) failures.push(`id!=hospitalId(${String(payload.id)})`);
-  if (payload.ownerUid !== authUid) failures.push(`ownerUid!=authUid(${String(payload.ownerUid)} vs ${authUid})`);
-  if (String(payload.ownerEmail || '').toLowerCase() !== authEmail.toLowerCase()) {
-    failures.push(`ownerEmail!=authEmail(${String(payload.ownerEmail)} vs ${authEmail})`);
-  }
-  checkStr('ownerEmail', 160, 11);
-  checkStr('hcode', 40);
-  checkStr('cusCode', 60);
-  checkStr('contractNumber', 80);
-  checkStr('name', 200, 1);
-  checkStr('hospitalType', 60);
-  checkOptStr('healthDistrict', 60);
-  checkStr('contractCategory', 120);
-  checkStr('contractStartDate', 40);
-  checkStr('contractExpiryDate', 40);
-  checkStr('contractDuration', 60);
-  checkNum('daysUntilExpiry');
-  checkStr('contractStatus', 60);
-  checkStr('province', 80);
-  if (!VALID_THAI_REGIONS.includes(payload.region as ThaiRegionName)) {
-    failures.push(`region:invalid(${String(payload.region)})`);
-  }
-  const addr = payload.address as Record<string, unknown> | undefined;
-  if (!addr || typeof addr !== 'object') {
-    failures.push('address:not-map');
-  } else {
-    if (typeof addr.fullAddress !== 'string' || addr.fullAddress.length > 400) failures.push(`address.fullAddress:len=${String(addr.fullAddress).length}`);
-    if (typeof addr.subdistrict !== 'string' || addr.subdistrict.length > 100) failures.push(`address.subdistrict:len=${String(addr.subdistrict).length}`);
-    if (typeof addr.district !== 'string' || addr.district.length > 100) failures.push(`address.district:len=${String(addr.district).length}`);
-    if (typeof addr.province !== 'string' || addr.province.length > 80) failures.push(`address.province:len=${String(addr.province).length}`);
-    if (typeof addr.postalCode !== 'string' || addr.postalCode.length > 20) failures.push(`address.postalCode:len=${String(addr.postalCode).length}`);
-  }
-  checkStr('hospitalPhone', 60);
-  checkStr('hospitalDirector', 120);
-  checkStr('hospitalCoordinator', 120);
-  checkNum('totalBudget');
-  checkNum('spentBudget');
-  checkNum('remainingBudget');
-  checkNum('spentPercent');
-  checkNum('poAmount');
-  checkNum('dailyBurnRate');
-  checkNum('estimatedRunoutDays');
-  checkStr('amName', 120);
-  checkStr('amPhone', 60);
-  checkStr('amEmail', 160);
-  if (!VALID_STATUS_RISKS.includes(payload.statusRisk as HospitalContract['statusRisk'])) {
-    failures.push(`statusRisk:invalid(${String(payload.statusRisk)})`);
-  }
-  checkStr('legalStatus', 80);
-  checkStr('stampDutyStatus', 80);
-  checkNum('monthlyTransactions');
-  checkStr('lastUpdated', 80);
-  if ('contractBillingType' in payload && payload.contractBillingType !== 'annual_budget' && payload.contractBillingType !== 'monthly_billing') {
-    failures.push(`contractBillingType:invalid(${String(payload.contractBillingType)})`);
-  }
-  if ('fiscalYear' in payload && payload.fiscalYear !== '2570') {
-    failures.push(`fiscalYear:invalid(${String(payload.fiscalYear)})`);
-  }
-  if ('procurementDocKind' in payload && !['contract', 'po', 'memo'].includes(String(payload.procurementDocKind))) {
-    failures.push(`procurementDocKind:invalid(${String(payload.procurementDocKind)})`);
-  }
-  if ('serviceUsageStatus' in payload && payload.serviceUsageStatus !== 'active' && payload.serviceUsageStatus !== 'cancelled') {
-    failures.push(`serviceUsageStatus:invalid(${String(payload.serviceUsageStatus)})`);
-  }
-  if (!/^[^@]+@gmail\.com$/i.test(String(payload.ownerEmail || ''))) {
-    failures.push(`ownerEmail:regex-mismatch(${String(payload.ownerEmail)})`);
-  }
-  const docs = payload.documents as Record<string, unknown> | undefined;
-  if (!docs || typeof docs !== 'object') {
-    failures.push('documents:not-map');
-  } else {
-    const docExpected: Record<string, string[]> = {
-      qt: ['docNumber', 'date', 'amount', 'title', 'status', 'approvedBy', 'itemsCount', 'unitPricePerTrip'],
-      po: ['docNumber', 'date', 'amount', 'title', 'status', 'disbursementPeriod', 'paymentTerms'],
-      tor: ['docNumber', 'version', 'effectiveDate', 'scopeSummary', 'serviceRadiusKm', 'slaHours', 'penaltyPerLateHour'],
-      contractAgreement: ['contractNumber', 'signedDate', 'effectiveStartDate', 'effectiveEndDate', 'stampDutyNumber'],
-    };
-    Object.entries(docExpected).forEach(([k, allowed]) => {
-      const sub = docs[k] as Record<string, unknown> | undefined;
-      if (!sub || typeof sub !== 'object') {
-        failures.push(`documents.${k}:missing`);
-      } else {
-        const extra = Object.keys(sub).filter((sk) => !allowed.includes(sk));
-        if (extra.length > 0) failures.push(`documents.${k}:extra(${extra.join(',')})`);
-      }
-    });
-  }
-  if ('attachedFiles' in payload) {
-    if (!Array.isArray(payload.attachedFiles) || payload.attachedFiles.length < 1 || payload.attachedFiles.length > 50 || typeof payload.attachedFiles[0] !== 'object') {
-      failures.push(`attachedFiles:invalid(len=${Array.isArray(payload.attachedFiles) ? payload.attachedFiles.length : 'not-array'})`);
-    }
-  }
-  if ('monthlyBillings' in payload) {
-    if (!Array.isArray(payload.monthlyBillings) || payload.monthlyBillings.length < 1 || payload.monthlyBillings.length > 200 || typeof payload.monthlyBillings[0] !== 'object') {
-      failures.push(`monthlyBillings:invalid(len=${Array.isArray(payload.monthlyBillings) ? payload.monthlyBillings.length : 'not-array'})`);
-    }
-  }
-  if ('auditLogs' in payload) {
-    if (!Array.isArray(payload.auditLogs) || payload.auditLogs.length < 1 || payload.auditLogs.length > 100 || typeof payload.auditLogs[0] !== 'object') {
-      failures.push(`auditLogs:invalid(len=${Array.isArray(payload.auditLogs) ? payload.auditLogs.length : 'not-array'})`);
-    }
-  }
-  return failures;
+  void logActivity({
+    action: existingData ? 'UPDATE_HOSPITAL' : 'CREATE_HOSPITAL',
+    module: 'hospitals',
+    targetId: docId,
+    region: thaiRegionToRbacRegion(hospital.region),
+    details: `${existingData ? 'แก้ไข' : 'เพิ่ม'}ข้อมูลโรงพยาบาล ${hospital.name}`,
+  });
 }
 
 export async function saveHospitalsBatchToFirestore(
   hospitalsList: HospitalContract[]
 ): Promise<number> {
-  const user = auth.currentUser;
-  if (!user || !user.email) {
-    throw new Error('กรุณาเข้าสู่ระบบด้วยบัญชี Gmail ก่อนบันทึกข้อมูลโรงพยาบาล');
+  const fbUser = auth.currentUser;
+  const profile = cachedRbacProfile;
+  if (!fbUser || !fbUser.email || !profile) {
+    throw new Error('กรุณาเข้าสู่ระบบก่อนบันทึกข้อมูล');
+  }
+  if (profile.role === 'viewer') {
+    throw new Error('สิทธิ์ Viewer ไม่สามารถบันทึกข้อมูลได้');
   }
   if (hospitalsList.length === 0) return 0;
 
-  const path = 'hospitals';
-  try {
-    // Refresh ID token so latest auth claims/email_verified state are sent cleanly
-    await user.getIdToken();
+  const dedupedMap = new Map<string, HospitalContract>();
+  hospitalsList.forEach((hosp, idx) => {
+    const docId = sanitizeHospitalDocId(hosp.id, idx);
+    dedupedMap.set(docId, { ...hosp, id: docId });
+  });
+  const dedupedItems = Array.from(dedupedMap.values());
 
-    // Deduplicate by sanitized docId (last write wins) to prevent duplicate writes in the same batch
-    const dedupedMap = new Map<string, { hospital: HospitalContract; idx: number }>();
-    hospitalsList.forEach((hosp, idx) => {
-      const docId = sanitizeHospitalDocId(hosp.id, idx);
-      dedupedMap.set(docId, { hospital: { ...hosp, id: docId }, idx });
+  const CHUNK_SIZE = 100;
+  for (let i = 0; i < dedupedItems.length; i += CHUNK_SIZE) {
+    const chunk = dedupedItems.slice(i, i + CHUNK_SIZE);
+    const existingSnaps = await Promise.all(
+      chunk.map((hosp) =>
+        getDoc(doc(db, 'hospitals', hosp.id)).catch(() => null)
+      )
+    );
+    const batch = writeBatch(db);
+    chunk.forEach((hosp, idx) => {
+      const docRef = doc(db, 'hospitals', hosp.id);
+      const snap = existingSnaps[idx];
+      const existingData = snap && snap.exists() ? snap.data() : null;
+      const ownerUid = existingData?.ownerUid ? String(existingData.ownerUid) : fbUser.uid;
+      const ownerEmail = existingData?.ownerEmail
+        ? String(existingData.ownerEmail)
+        : normalizeEmail(fbUser.email);
+      const createdAtValue = existingData?.createdAt ?? serverTimestamp();
+      batch.set(
+        docRef,
+        sanitizeHospitalPayload(hosp, hosp.id, ownerUid, ownerEmail, createdAtValue)
+      );
     });
-    const dedupedEntries = Array.from(dedupedMap.entries());
-
-    const existingMetaMap = await fetchExistingHospitalMetaMap(user.uid);
-    const BATCH_LIMIT = 100;
-    let savedCount = 0;
-
-    for (let i = 0; i < dedupedEntries.length; i += BATCH_LIMIT) {
-      const chunk = dedupedEntries.slice(i, i + BATCH_LIMIT);
-      const batch = writeBatch(db);
-
-      chunk.forEach(([docId, entry]) => {
-        const existingMeta = existingMetaMap.get(docId);
-        const ownerUid = existingMeta ? existingMeta.ownerUid : user.uid;
-        const ownerEmail = existingMeta
-          ? existingMeta.ownerEmail
-          : user.email!.slice(0, 160);
-        const createdAtValue = existingMeta?.createdAt ?? serverTimestamp();
-
-        const { payload } = buildHospitalFirestorePayload(
-          entry.hospital,
-          ownerUid,
-          ownerEmail,
-          createdAtValue,
-          entry.idx
-        );
-
-        const docRef = doc(db, 'hospitals', docId);
-        if (existingMeta) {
-          batch.update(docRef, toHospitalUpdatePayload(payload));
-        } else {
-          batch.set(docRef, payload);
-        }
-        savedCount++;
-      });
-
-      try {
-        await batch.commit();
-      } catch (batchErr) {
-        const code = (batchErr as { code?: string })?.code || '';
-        const msg = batchErr instanceof Error ? batchErr.message.toLowerCase() : '';
-        if (code !== 'permission-denied' && !msg.includes('permission') && !msg.includes('insufficient')) {
-          throw batchErr;
-        }
-
-        // Refresh auth token once and verify each document against the server so stale meta/token heals or exact failing doc/op surfaces
-        await user.getIdToken(true);
-        for (const [docId, entry] of chunk) {
-          const docRef = doc(db, 'hospitals', docId);
-          let serverSnap = null;
-          try {
-            serverSnap = await getDocFromServer(docRef);
-          } catch {
-            try {
-              serverSnap = await getDoc(docRef);
-            } catch {
-              serverSnap = null;
-            }
-          }
-          const existsOnServer = Boolean(serverSnap && serverSnap.exists());
-          const existingData = serverSnap && serverSnap.exists() ? serverSnap.data() : null;
-          const ownerUid = existingData ? String(existingData.ownerUid || user.uid) : user.uid;
-          const ownerEmail = existingData
-            ? String(existingData.ownerEmail || user.email)
-            : user.email!.slice(0, 160);
-          const createdAtValue = existingData?.createdAt ?? serverTimestamp();
-
-          const { payload } = buildHospitalFirestorePayload(
-            entry.hospital,
-            ownerUid,
-            ownerEmail,
-            createdAtValue,
-            entry.idx
-          );
-
-          try {
-            if (existsOnServer) {
-              await updateDoc(docRef, toHospitalUpdatePayload(payload));
-            } else {
-              await setDoc(docRef, payload);
-            }
-          } catch (singleErr) {
-            const ruleFailures = diagnoseHospitalCreateChecks(payload, docId, user.uid, user.email || '');
-            console.error(
-              'Failing hospital write docId:',
-              docId,
-              'existsOnServer:',
-              existsOnServer,
-              'ruleFailures:',
-              ruleFailures,
-              'payloadSample:',
-              JSON.stringify({
-                id: payload.id,
-                ownerUid: payload.ownerUid,
-                ownerEmail: payload.ownerEmail,
-                name: payload.name,
-                region: payload.region,
-                statusRisk: payload.statusRisk,
-                fiscalYear: payload.fiscalYear,
-                contractBillingType: payload.contractBillingType,
-                procurementDocKind: payload.procurementDocKind,
-                serviceUsageStatus: payload.serviceUsageStatus,
-                address: payload.address,
-                docKeys: payload.documents && typeof payload.documents === 'object' ? Object.keys(payload.documents as object) : null,
-                auditLogsLen: Array.isArray(payload.auditLogs) ? payload.auditLogs.length : -1,
-                attachedFilesLen: Array.isArray(payload.attachedFiles) ? payload.attachedFiles.length : -1,
-                monthlyBillingsLen: Array.isArray(payload.monthlyBillings) ? payload.monthlyBillings.length : -1,
-              })
-            );
-            const enrichedErr =
-              ruleFailures.length > 0 && singleErr instanceof Error
-                ? new Error(`${singleErr.message} | ruleChecks=${ruleFailures.join(';')}`)
-                : singleErr;
-            handleFirestoreError(
-              enrichedErr,
-              existsOnServer ? OperationType.UPDATE : OperationType.CREATE,
-              `hospitals/${docId}`
-            );
-          }
-        }
-      }
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'hospitals');
     }
-
-    return savedCount;
-  } catch (error) {
-    const rawMsg = error instanceof Error ? error.message : '';
-    if (rawMsg.startsWith('{') && rawMsg.includes('"operationType"')) {
-      throw error;
-    }
-    console.error('saveHospitalsBatchToFirestore unexpected error:', error);
-    handleFirestoreError(error, OperationType.WRITE, path);
   }
+
+  void logActivity({
+    action: 'BATCH_SAVE_HOSPITALS',
+    module: 'hospitals',
+    targetId: `batch_${dedupedItems.length}`,
+    region: profile.role === 'super_admin' ? 'central' : profile.region,
+    details: `นำเข้า/บันทึกข้อมูลโรงพยาบาลจำนวน ${dedupedItems.length} แห่ง`,
+  });
+
+  return dedupedItems.length;
 }
 
 export async function deleteHospitalFromFirestore(hospitalId: string): Promise<void> {
+  const profile = cachedRbacProfile;
+  if (!profile || (profile.role !== 'super_admin' && profile.role !== 'regional_admin')) {
+    throw new Error('คุณไม่มีสิทธิ์ลบข้อมูลโรงพยาบาล');
+  }
   const docId = sanitizeHospitalDocId(hospitalId);
-  const path = `hospitals/${docId}`;
   try {
     await deleteDoc(doc(db, 'hospitals', docId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `hospitals/${docId}`);
   }
+
+  void logActivity({
+    action: 'DELETE_HOSPITAL',
+    module: 'hospitals',
+    targetId: docId,
+    region: profile.role === 'super_admin' ? 'central' : profile.region,
+    details: `ลบข้อมูลโรงพยาบาล ID: ${docId}`,
+  });
 }
 
 export async function deleteAllHospitalsFromFirestore(
   hospitalIds: string[]
 ): Promise<void> {
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('กรุณาเข้าสู่ระบบด้วยบัญชี Gmail ก่อนล้างข้อมูลโรงพยาบาล');
+  const profile = cachedRbacProfile;
+  if (!profile || profile.role !== 'super_admin') {
+    throw new Error('เฉพาะ Super Admin เท่านั้นที่ล้างข้อมูลทะเบียนทั้งหมดได้');
   }
-  const path = 'hospitals';
-  try {
-    const colRef = collection(db, 'hospitals');
-    let idsToDelete = hospitalIds.map((id, idx) => sanitizeHospitalDocId(id, idx));
+  const CHUNK_SIZE = 250;
+  for (let i = 0; i < hospitalIds.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    hospitalIds.slice(i, i + CHUNK_SIZE).forEach((rawId, idx) => {
+      batch.delete(doc(db, 'hospitals', sanitizeHospitalDocId(rawId, idx)));
+    });
     try {
-      const snap = await getDocs(query(colRef));
-      const remoteIds = snap.docs.map((d) => d.id);
-      idsToDelete = Array.from(new Set([...idsToDelete, ...remoteIds]));
-    } catch {
-      const snap = await getDocs(query(colRef, where('ownerUid', '==', user.uid)));
-      const remoteIds = snap.docs.map((d) => d.id);
-      idsToDelete = Array.from(new Set([...idsToDelete, ...remoteIds]));
-    }
-
-    const BATCH_LIMIT = 400;
-    for (let i = 0; i < idsToDelete.length; i += BATCH_LIMIT) {
-      const chunk = idsToDelete.slice(i, i + BATCH_LIMIT);
-      const batch = writeBatch(db);
-      chunk.forEach((docId) => {
-        batch.delete(doc(db, 'hospitals', docId));
-      });
       await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, 'hospitals');
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
   }
+
+  void logActivity({
+    action: 'CLEAR_HOSPITALS',
+    module: 'hospitals',
+    targetId: 'all',
+    region: 'central',
+    details: `ล้างข้อมูลโรงพยาบาลทั้งหมด ${hospitalIds.length} รายการ`,
+  });
 }

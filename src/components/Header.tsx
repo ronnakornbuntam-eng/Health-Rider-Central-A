@@ -19,9 +19,15 @@ import {
   Wallet,
   BarChart3,
   FileText,
-  Inbox
+  Inbox,
+  Users,
+  UserCheck,
+  LogOut,
+  MapPin,
+  Settings,
 } from 'lucide-react';
-import { ROLES_CONFIG, RoleConfig, HospitalContract } from '../data/contractsData';
+import { RoleConfig, HospitalContract } from '../data/contractsData';
+import { RbacUserProfile, RBAC_ROLE_LABELS, RBAC_REGION_LABELS } from '../types/rbac';
 import { ViewType } from './Sidebar';
 
 interface HeaderProps {
@@ -29,6 +35,7 @@ interface HeaderProps {
   setCurrentView: (view: ViewType) => void;
   currentRole: RoleConfig;
   setCurrentRole: (role: RoleConfig) => void;
+  userProfile?: RbacUserProfile | null;
   onRefresh: () => void;
   isRefreshing: boolean;
   lastUpdatedTime: string;
@@ -51,7 +58,7 @@ const VIEW_TITLES: Record<ViewType, { title: string; icon: React.ElementType }> 
     icon: Inbox,
   },
   analytics: {
-    title: 'แดชบอร์ดปีงบ · PO/บันทึกข้อความ · สถานะ รพ.',
+    title: 'แดชบอร์ดปีงบ · สัญญา & PO · สถานะ รพ.',
     icon: BarChart3,
   },
   pillars: {
@@ -59,7 +66,7 @@ const VIEW_TITLES: Record<ViewType, { title: string; icon: React.ElementType }> 
     icon: Layers,
   },
   directory: {
-    title: 'ทะเบียนโรงพยาบาลและสัญญา',
+    title: 'จัดการโรงพยาบาลและสัญญา',
     icon: Building2,
   },
   finance: {
@@ -83,12 +90,20 @@ const VIEW_TITLES: Record<ViewType, { title: string; icon: React.ElementType }> 
     icon: Scale,
   },
   audit: {
-    title: 'ประวัติแก้ไขสัญญา',
+    title: 'Activity Logs & ประวัติแก้ไข',
     icon: History,
   },
+  users: {
+    title: 'จัดการผู้ใช้งานและสิทธิ์ (RBAC)',
+    icon: Users,
+  },
+  registrations: {
+    title: 'อนุมัติการสมัครใช้งาน (Registration Approval)',
+    icon: UserCheck,
+  },
   auth: {
-    title: 'สิทธิ์การเข้าถึง',
-    icon: Lock,
+    title: 'ตั้งค่าบัญชีและสิทธิ์',
+    icon: Settings,
   },
 };
 
@@ -96,7 +111,7 @@ export const Header: React.FC<HeaderProps> = ({
   currentView,
   setCurrentView,
   currentRole,
-  setCurrentRole,
+  userProfile,
   onRefresh,
   isRefreshing,
   lastUpdatedTime,
@@ -300,14 +315,36 @@ export const Header: React.FC<HeaderProps> = ({
             <span className="hidden md:inline">รีเฟรช</span>
           </button>
 
-          <div className="hidden lg:flex items-center pl-2.5 border-l border-white/20 whitespace-nowrap shrink-0">
-            <span
-              className={`text-xs font-semibold ${
-                currentRole.isCentralAdmin ? 'text-amber-200' : 'text-emerald-100'
-              }`}
-            >
-              {currentRole.badge}
-            </span>
+          <div className="hidden lg:flex items-center gap-2.5 pl-2.5 border-l border-white/20 whitespace-nowrap shrink-0">
+            <div className="text-right leading-tight">
+              <div className="text-xs font-bold text-white truncate max-w-[160px]">
+                {userProfile?.name || userEmail || currentRole.badge}
+              </div>
+              <div className="text-[10px] text-emerald-100/90 flex items-center justify-end gap-1">
+                <span>
+                  {userProfile ? RBAC_ROLE_LABELS[userProfile.role].shortLabel : currentRole.badge}
+                </span>
+                <span>·</span>
+                <span className="inline-flex items-center gap-0.5">
+                  <MapPin className="w-2.5 h-2.5" />
+                  {userProfile
+                    ? userProfile.role === 'super_admin'
+                      ? 'ทุกภูมิภาค'
+                      : RBAC_REGION_LABELS[userProfile.region].shortLabel
+                    : currentRole.tagline}
+                </span>
+              </div>
+            </div>
+            {onLogout && (
+              <button
+                type="button"
+                onClick={onLogout}
+                title="ออกจากระบบ"
+                className="p-1.5 rounded-lg bg-white/10 hover:bg-rose-500/80 text-emerald-50 hover:text-white border border-white/20 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
       </div>

@@ -37,7 +37,15 @@ import {
   Check,
   AlertCircle,
 } from 'lucide-react';
-import { HospitalContract, RoleConfig, formatTableHospitalName } from '../data/contractsData';
+import {
+  HospitalContract,
+  RoleConfig,
+  formatTableHospitalName,
+  isHospitalActiveOnSystem,
+  hasHospitalPo,
+  hasHospitalMemo,
+  hasValidDocNumber,
+} from '../data/contractsData';
 
 export type QuickContractFilter = 'all' | 'has_po' | 'has_mou' | 'annual' | 'monthly' | 'has_bg';
 
@@ -193,11 +201,17 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
   const quickFilterCounts = useMemo(() => {
     return {
       all: scopedHospitals.length,
-      has_po: scopedHospitals.filter(h => h.documents.po.docNumber && h.documents.po.docNumber !== '-' && h.documents.po.docNumber !== 'ไม่มี PO').length,
-      has_mou: scopedHospitals.filter(h => (h.documents.contractAgreement?.contractNumber && h.documents.contractAgreement.contractNumber !== '-') || h.contractCategory.includes('ข้อตกลง') || h.contractCategory.includes('สัญญา')).length,
-      annual: scopedHospitals.filter(h => h.contractBillingType !== 'monthly_billing').length,
-      monthly: scopedHospitals.filter(h => h.contractBillingType === 'monthly_billing').length,
-      has_bg: scopedHospitals.filter(h => !!h.hasBankGuarantee).length,
+      has_po: scopedHospitals.filter((h) => hasHospitalPo(h)).length,
+      has_mou: scopedHospitals.filter(
+        (h) =>
+          hasHospitalMemo(h) ||
+          hasValidDocNumber(h.documents.contractAgreement?.contractNumber) ||
+          h.contractCategory.includes('ข้อตกลง') ||
+          h.contractCategory.includes('สัญญา')
+      ).length,
+      annual: scopedHospitals.filter((h) => h.contractBillingType !== 'monthly_billing').length,
+      monthly: scopedHospitals.filter((h) => h.contractBillingType === 'monthly_billing').length,
+      has_bg: scopedHospitals.filter((h) => !!h.hasBankGuarantee).length,
     };
   }, [scopedHospitals]);
 
@@ -206,7 +220,7 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
   // - Region filter (เหนือ, กลาง, ตะวันออก, ตะวันตก, อีสาน, ใต้)
   // - Hospital Type filter (ศูนย์, ทั่วไป, ชุมชน, อื่นๆ)
   // - Contract Type filter (รายปี, รายเดือน, อื่น ๆ)
-  // - Contract Status filter (ปกติ, ใกล้หมดอายุ, หมดอายุ, รายเดือน, รอตรวจสอบ)
+  // - Contract Status filter (Active ขึ้นระบบ, Non-Active ยังไม่ขึ้นระบบ, ปกติ, ใกล้หมดอายุ, หมดอายุ, รายเดือน, รอตรวจสอบ)
   // - Quick filter: มีใบสั่งจ้าง (PO), มีบันทึกข้อตกลง, สัญญารายปี, สัญญารายเดือน, มีหนังสือค้ำประกัน (BG)
   // - Role-based scoping for AM
   const filteredHospitals = useMemo(() => {
@@ -219,9 +233,16 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
       // Quick filter criteria (PO, MOU/Agreement, Annual, Monthly, Bank Guarantee BG)
       if (quickFilter !== 'all') {
         if (quickFilter === 'has_po') {
-          if (!h.documents.po.docNumber || h.documents.po.docNumber === '-' || h.documents.po.docNumber === 'ไม่มี PO') return false;
+          if (!hasHospitalPo(h)) return false;
         } else if (quickFilter === 'has_mou') {
-          if (!h.documents.contractAgreement?.contractNumber && !h.contractCategory.includes('ข้อตกลง') && !h.contractCategory.includes('สัญญา')) return false;
+          if (
+            !hasHospitalMemo(h) &&
+            !hasValidDocNumber(h.documents.contractAgreement?.contractNumber) &&
+            !h.contractCategory.includes('ข้อตกลง') &&
+            !h.contractCategory.includes('สัญญา')
+          ) {
+            return false;
+          }
         } else if (quickFilter === 'annual') {
           if (h.contractBillingType === 'monthly_billing') return false;
         } else if (quickFilter === 'monthly') {
@@ -257,12 +278,14 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
         }
       }
 
-      // Contract Status filter (ปกติ, ใกล้หมดอายุ, หมดอายุ, รายเดือน, รอตรวจสอบ)
+      // Contract Status filter (Active ขึ้นระบบ, Non-Active ยังไม่ขึ้นระบบ, ปกติ, ใกล้หมดอายุ, หมดอายุ, รายเดือน, รอตรวจสอบ)
       if (selectedStatus !== 'all') {
-        if (selectedStatus === 'normal' && (h.contractStatus !== 'มีผลบังคับใช้ (Active)' || h.contractBillingType === 'monthly_billing')) return false;
-        if (selectedStatus === 'expiring' && h.contractStatus !== 'ใกล้หมดอายุ') return false;
-        if (selectedStatus === 'expired' && h.contractStatus !== 'สิ้นสุดสัญญา') return false;
-        if (selectedStatus === 'monthly' && h.contractBillingType !== 'monthly_billing') return false;
+        if (selectedStatus === 'active_system' && !isHospitalActiveOnSystem(h)) return false;
+        if (selectedStatus === 'non_active_system' && isHospitalActiveOnSystem(h)) return false;
+        if (selectedStatus === 'normal' && (!isHospitalActiveOnSystem(h) || h.contractStatus !== 'มีผลบังคับใช้ (Active)' || h.contractBillingType === 'monthly_billing')) return false;
+        if (selectedStatus === 'expiring' && (!isHospitalActiveOnSystem(h) || h.contractStatus !== 'ใกล้หมดอายุ')) return false;
+        if (selectedStatus === 'expired' && (!isHospitalActiveOnSystem(h) || h.contractStatus !== 'สิ้นสุดสัญญา')) return false;
+        if (selectedStatus === 'monthly' && (!isHospitalActiveOnSystem(h) || h.contractBillingType !== 'monthly_billing')) return false;
         if (selectedStatus === 'pending' && h.contractStatus !== 'รอตรวจสอบ') return false;
       }
 
@@ -357,13 +380,34 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
   const paginatedHospitals = filteredHospitals.slice(startIndex, endIndex);
 
   // Status Badge Helper:
-  // ปกติ | ใกล้หมดอายุ | หมดอายุ | รายเดือน | รอตรวจสอบ
+  // Active (ขึ้นระบบ) vs Non-Active (ยังไม่ขึ้นระบบ)
   const renderStatusBadge = (hosp: HospitalContract) => {
+    if (hosp.contractStatus === 'ยกเลิกบริการ') {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-100 text-rose-900 border border-rose-300">
+          <span className="w-2 h-2 rounded-full bg-rose-600" />
+          <span>ยกเลิกบริการ</span>
+        </span>
+      );
+    }
+
+    if (!isHospitalActiveOnSystem(hosp)) {
+      return (
+        <span
+          className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-300"
+          title="ยังไม่มีใบสั่งจ้าง บันทึกข้อความ และเลขที่สัญญา"
+        >
+          <span className="w-2 h-2 rounded-full bg-slate-400" />
+          <span>Non-Active (ยังไม่ขึ้นระบบ)</span>
+        </span>
+      );
+    }
+
     if (hosp.contractStatus === 'รอตรวจสอบ') {
       return (
         <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-900 border border-amber-300">
           <span className="w-2 h-2 rounded-full bg-amber-500" />
-          <span>รอตรวจสอบ</span>
+          <span>Active · รอตรวจสอบ</span>
         </span>
       );
     }
@@ -372,7 +416,7 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
       return (
         <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-100 text-blue-900 border border-blue-300">
           <span className="w-2 h-2 rounded-full bg-blue-600" />
-          <span>รายเดือน</span>
+          <span>Active (รายเดือน)</span>
         </span>
       );
     }
@@ -381,7 +425,7 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
       return (
         <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-red-100 text-red-900 border border-red-300">
           <span className="w-2 h-2 rounded-full bg-red-600" />
-          <span>หมดอายุ</span>
+          <span>Active (หมดอายุ)</span>
         </span>
       );
     }
@@ -390,7 +434,7 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
       return (
         <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-yellow-100 text-yellow-900 border border-yellow-300">
           <span className="w-2 h-2 rounded-full bg-yellow-500" />
-          <span>ใกล้หมดอายุ ({hosp.daysUntilExpiry} วัน)</span>
+          <span>Active (ใกล้หมดอายุ {hosp.daysUntilExpiry} วัน)</span>
         </span>
       );
     }
@@ -398,7 +442,7 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
     return (
       <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-900 border border-emerald-300">
         <span className="w-2 h-2 rounded-full bg-emerald-600" />
-        <span>ปกติ</span>
+        <span>Active (ขึ้นระบบ)</span>
       </span>
     );
   };
@@ -679,6 +723,8 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
               className="w-full p-2 bg-slate-50 border border-slate-300 rounded-md font-medium text-slate-800 focus:outline-teal-600"
             >
               <option value="all">ทุกสถานะ</option>
+              <option value="active_system">Active (ขึ้นระบบแล้ว)</option>
+              <option value="non_active_system">Non-Active (ยังไม่ขึ้นระบบ)</option>
               <option value="normal">ปกติ</option>
               <option value="expiring">ใกล้หมดอายุ (&lt;60 วัน)</option>
               <option value="expired">หมดอายุ</option>
@@ -878,9 +924,13 @@ export const HospitalDirectorySearch: React.FC<HospitalDirectorySearchProps> = (
                           )}
                         </td>
 
-                        {/* 6. เลขที่สัญญา */}
+                        {/* 6. เลขที่สัญญา / PO / บันทึก */}
                         <td className="py-3 px-3 whitespace-nowrap font-mono text-slate-700 font-medium">
-                          {hosp.contractNumber || '-'}
+                          <div>{hosp.contractNumber || '-'}</div>
+                          <div className="text-[10px] text-slate-500">
+                            PO: {hosp.documents?.po?.docNumber || '-'}
+                            {hosp.documents?.memo?.docNumber ? ` · บค: ${hosp.documents.memo.docNumber}` : ''}
+                          </div>
                         </td>
 
                         {/* 7. เริ่มสัญญา */}

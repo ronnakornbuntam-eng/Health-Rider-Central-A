@@ -17,7 +17,15 @@ import {
   RotateCcw,
   LayoutGrid,
 } from 'lucide-react';
-import { HospitalContract, RoleConfig, formatTableHospitalName } from '../data/contractsData';
+import {
+  HospitalContract,
+  RoleConfig,
+  formatTableHospitalName,
+  isHospitalActiveOnSystem,
+  hasHospitalPo,
+  hasHospitalMemo,
+  hasHospitalContractNo,
+} from '../data/contractsData';
 import { ViewType } from './Sidebar';
 
 export type AnalyticsTab = 'all' | 'fiscal' | 'procurement' | 'service_status';
@@ -79,12 +87,8 @@ const getHospitalFiscalYear = (_h: HospitalContract): '2570' => {
   return '2570';
 };
 
-const isHospitalCancelled = (h: HospitalContract): boolean => {
-  return (
-    h.serviceUsageStatus === 'cancelled' ||
-    h.contractStatus === 'ยกเลิกบริการ' ||
-    h.contractStatus === 'สิ้นสุดสัญญา'
-  );
+const isHospitalNonActive = (h: HospitalContract): boolean => {
+  return !isHospitalActiveOnSystem(h);
 };
 
 interface ProcurementRegisterRow {
@@ -119,7 +123,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
 
   const [regionFilter, setRegionFilter] = useState<string>('all');
   const [docKindFilter, setDocKindFilter] = useState<'all' | 'contract' | 'po' | 'memo'>('all');
-  const [serviceStatusGlobalFilter, setServiceStatusGlobalFilter] = useState<'all' | 'active' | 'cancelled'>('all');
+  const [serviceStatusGlobalFilter, setServiceStatusGlobalFilter] = useState<'all' | 'active' | 'non_active'>('all');
   const [amFilter, setAmFilter] = useState<string>('all');
   const [hospitalTypeFilter, setHospitalTypeFilter] = useState<string>('all');
   const [billingSourceFilter, setBillingSourceFilter] = useState<'all' | 'google_sheet' | 'manual'>('all');
@@ -142,11 +146,11 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
   const [procSearch, setProcSearch] = useState<string>('');
   const [procPage, setProcPage] = useState<number>(1);
 
-  // Tab 3 (Active vs Cancelled) interactive states
+  // Tab 3 (Active vs Non-Active) interactive states
   const [serviceDonutMode, setServiceDonutMode] = useState<'status' | 'reason'>('status');
   const [hoveredServiceSlice, setHoveredServiceSlice] = useState<number | null>(null);
   const [hoveredServiceRegion, setHoveredServiceRegion] = useState<string | null>(null);
-  const [serviceStatusFilter, setServiceStatusFilter] = useState<'all' | 'active' | 'cancelled'>('all');
+  const [serviceStatusFilter, setServiceStatusFilter] = useState<'all' | 'active' | 'non_active'>('all');
   const [serviceSearch, setServiceSearch] = useState<string>('');
   const [servicePage, setServicePage] = useState<number>(1);
 
@@ -200,9 +204,9 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
         if (kind !== docKindFilter) return false;
       }
       if (serviceStatusGlobalFilter !== 'all') {
-        const cancelled = isHospitalCancelled(h);
-        if (serviceStatusGlobalFilter === 'cancelled' && !cancelled) return false;
-        if (serviceStatusGlobalFilter === 'active' && cancelled) return false;
+        const isActive = isHospitalActiveOnSystem(h);
+        if (serviceStatusGlobalFilter === 'non_active' && isActive) return false;
+        if (serviceStatusGlobalFilter === 'active' && !isActive) return false;
       }
       if (amFilter !== 'all' && h.amName !== amFilter) return false;
       if (hospitalTypeFilter !== 'all' && h.hospitalType !== hospitalTypeFilter) return false;
@@ -462,30 +466,32 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
       else if (kind === 'memo') kindMemoPrimaryCount += 1;
       else kindContractCount += 1;
 
-      // PO row (every hospital has PO doc)
+      // PO row (only count when hospital actually has PO docNumber)
       const po = h.documents.po;
-      const poAmt = h.poAmount > 0 ? h.poAmount : po.amount;
-      poCount += 1;
-      poTotalAmount += poAmt;
-      if (po.status === 'ออกใบสั่งซื้อแล้ว') poIssuedCount += 1;
-      else if (po.status === 'เบิกจ่ายตามงวด') poInstallmentCount += 1;
-      else poPendingCount += 1;
+      if (hasHospitalPo(h)) {
+        const poAmt = h.poAmount > 0 ? h.poAmount : po.amount;
+        poCount += 1;
+        poTotalAmount += poAmt;
+        if (po.status === 'ออกใบสั่งซื้อแล้ว') poIssuedCount += 1;
+        else if (po.status === 'เบิกจ่ายตามงวด') poInstallmentCount += 1;
+        else poPendingCount += 1;
 
-      registerRows.push({
-        id: `po-${h.id}`,
-        docType: 'po',
-        docNumber: po.docNumber,
-        date: po.date,
-        subject: po.title,
-        amount: poAmt,
-        status: po.status,
-        fiscalYear: fy,
-        hospital: h,
-      });
+        registerRows.push({
+          id: `po-${h.id}`,
+          docType: 'po',
+          docNumber: po.docNumber,
+          date: po.date,
+          subject: po.title,
+          amount: poAmt,
+          status: po.status,
+          fiscalYear: fy,
+          hospital: h,
+        });
+      }
 
-      // Memo row (when hospital has memoDoc)
+      // Memo row (only count when hospital has memo docNumber)
       const memo = h.documents.memo;
-      if (memo) {
+      if (memo && hasHospitalMemo(h)) {
         memoCount += 1;
         memoTotalAmount += memo.amount;
         if (memo.status === 'อนุมัติแล้ว') memoApprovedCount += 1;
@@ -529,9 +535,11 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
       let poItems = 0;
       let memoItems = 0;
       list.forEach((h) => {
-        poItems += 1;
-        poSum += h.poAmount > 0 ? h.poAmount : h.documents.po.amount;
-        if (h.documents.memo) {
+        if (hasHospitalPo(h)) {
+          poItems += 1;
+          poSum += h.poAmount > 0 ? h.poAmount : h.documents.po.amount;
+        }
+        if (hasHospitalMemo(h) && h.documents.memo) {
           memoItems += 1;
           memoSum += h.documents.memo.amount;
         }
@@ -596,35 +604,45 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
   ]);
 
   // =========================================================================
-  // TAB 3 AGGREGATIONS: HOSPITAL USAGE STATUS (ACTIVE vs CANCELLED)
+  // TAB 3 AGGREGATIONS: HOSPITAL SYSTEM STATUS (ACTIVE vs NON-ACTIVE)
   // =========================================================================
   const serviceAnalytics = useMemo(() => {
     let activeTotal = 0;
     let activeHealthy = 0;
     let activeExpiring = 0;
     let activePending = 0;
+    let activeByPo = 0;
+    let activeByMemo = 0;
+    let activeByContract = 0;
     let activeBudgetSum = 0;
 
-    let cancelledTotal = 0;
+    let nonActiveTotal = 0;
     let cancelledBudgetSum = 0;
     const reasonMap = new Map<string, number>();
 
     filteredHospitals.forEach((h) => {
-      const cancelled = isHospitalCancelled(h);
+      const isActive = isHospitalActiveOnSystem(h);
       const cVal = h.contractBillingType === 'monthly_billing' ? h.poAmount : h.totalBudget;
 
-      if (cancelled) {
-        cancelledTotal += 1;
+      if (!isActive) {
+        nonActiveTotal += 1;
         cancelledBudgetSum += cVal;
-        const reason = h.cancelledReason || 'ไม่ต่อสัญญาหลังครบกำหนด';
+        const reason =
+          h.contractStatus === 'ยกเลิกบริการ' || h.serviceUsageStatus === 'cancelled'
+            ? h.cancelledReason || 'ยกเลิกบริการ'
+            : 'ไม่มีใบสั่งจ้าง / บันทึกข้อความ / เลขที่สัญญา';
         reasonMap.set(reason, (reasonMap.get(reason) || 0) + 1);
       } else {
         activeTotal += 1;
         activeBudgetSum += cVal;
-        if (h.contractStatus === 'รอตรวจสอบ' || h.contractStatus === 'ร่างสัญญา') {
-          activePending += 1;
-        } else if (h.contractStatus === 'ใกล้หมดอายุ' || h.daysUntilExpiry <= 60) {
+        if (hasHospitalPo(h)) activeByPo += 1;
+        if (hasHospitalMemo(h)) activeByMemo += 1;
+        if (hasHospitalContractNo(h)) activeByContract += 1;
+
+        if (h.contractStatus === 'ใกล้หมดอายุ' || h.daysUntilExpiry <= 60) {
           activeExpiring += 1;
+        } else if (h.contractStatus === 'รอตรวจสอบ' || h.contractStatus === 'ร่างสัญญา') {
+          activePending += 1;
         } else {
           activeHealthy += 1;
         }
@@ -633,26 +651,24 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
 
     const totalCount = filteredHospitals.length;
     const retentionRate = totalCount > 0 ? Math.round((activeTotal / totalCount) * 1000) / 10 : 0;
-    const cancelRate = totalCount > 0 ? Math.round((cancelledTotal / totalCount) * 1000) / 10 : 0;
+    const nonActiveRate = totalCount > 0 ? Math.round((nonActiveTotal / totalCount) * 1000) / 10 : 0;
 
     const reasonEntries = Array.from(reasonMap.entries()).sort((a, b) => b[1] - a[1]);
-    const reasonColors = ['#dc2626', '#f59e0b', '#0284c7', '#6366f1', '#64748b'];
 
     const donutSeries: DonutDatum[] =
       serviceDonutMode === 'status'
         ? [
-            { label: 'ใช้งานปกติ (Active)', value: activeHealthy, color: '#10b981' },
-            { label: 'ใกล้หมดอายุ (ยังใช้งาน)', value: activeExpiring, color: '#f59e0b' },
-            { label: 'รอตรวจสอบ / ร่างสัญญา', value: activePending, color: '#0284c7' },
-            { label: 'ยกเลิกบริการ / สิ้นสุด', value: cancelledTotal, color: '#ef4444' },
+            { label: 'Active (ขึ้นระบบปกติ)', value: activeHealthy, color: '#10b981' },
+            { label: 'Active (ใกล้หมดอายุ)', value: activeExpiring, color: '#f59e0b' },
+            { label: 'Active (รอตรวจ/ร่าง)', value: activePending, color: '#0284c7' },
+            { label: 'Non-Active (ยังไม่ขึ้นระบบ)', value: nonActiveTotal, color: '#ef4444' },
           ]
-        : reasonEntries.length > 0
-        ? reasonEntries.map(([reason, count], idx) => ({
-            label: reason,
-            value: count,
-            color: reasonColors[idx % reasonColors.length],
-          }))
-        : [{ label: 'ไม่มีรายการยกเลิก', value: 0, color: '#cbd5e1' }];
+        : [
+            { label: 'มีใบสั่งจ้าง (PO)', value: activeByPo, color: '#0284c7' },
+            { label: 'มีบันทึกข้อความ', value: activeByMemo, color: '#d97706' },
+            { label: 'มีเลขที่สัญญา', value: activeByContract, color: '#0f766e' },
+            { label: 'Non-Active (ไม่มีเอกสารเลย)', value: nonActiveTotal, color: '#ef4444' },
+          ];
 
     const donut = buildDonutArcs(donutSeries);
 
@@ -661,16 +677,16 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
     ).map((r) => {
       const list = filteredHospitals.filter((h) => h.region === r.key);
       let active = 0;
-      let cancelled = 0;
+      let nonActive = 0;
       list.forEach((h) => {
-        if (isHospitalCancelled(h)) cancelled += 1;
-        else active += 1;
+        if (isHospitalActiveOnSystem(h)) active += 1;
+        else nonActive += 1;
       });
       return {
         region: r.key,
         short: r.short,
         active,
-        cancelled,
+        cancelled: nonActive,
         total: list.length,
       };
     });
@@ -680,15 +696,18 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
 
     const tableRows = filteredHospitals
       .filter((h) => {
-        const cancelled = isHospitalCancelled(h);
-        if (serviceStatusFilter === 'active' && cancelled) return false;
-        if (serviceStatusFilter === 'cancelled' && !cancelled) return false;
+        const isActive = isHospitalActiveOnSystem(h);
+        if (serviceStatusFilter === 'active' && !isActive) return false;
+        if (serviceStatusFilter === 'non_active' && isActive) return false;
         if (serviceSearch.trim()) {
           const q = serviceSearch.toLowerCase();
           if (
             !h.name.toLowerCase().includes(q) &&
             !h.hcode.includes(q) &&
             !h.province.toLowerCase().includes(q) &&
+            !h.contractNumber.toLowerCase().includes(q) &&
+            !(h.documents.po?.docNumber || '').toLowerCase().includes(q) &&
+            !(h.documents.memo?.docNumber || '').toLowerCase().includes(q) &&
             !(h.cancelledReason || '').toLowerCase().includes(q)
           ) {
             return false;
@@ -697,10 +716,9 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
         return true;
       })
       .sort((a, b) => {
-        // Put cancelled first when viewing all so user sees cancelled details easily, or keep logical order
-        const ac = isHospitalCancelled(a) ? 0 : 1;
-        const bc = isHospitalCancelled(b) ? 0 : 1;
-        return ac - bc;
+        const aa = isHospitalActiveOnSystem(a) ? 0 : 1;
+        const ba = isHospitalActiveOnSystem(b) ? 0 : 1;
+        return aa - ba;
       });
 
     return {
@@ -709,11 +727,14 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
       activeHealthy,
       activeExpiring,
       activePending,
+      activeByPo,
+      activeByMemo,
+      activeByContract,
       activeBudgetSum,
-      cancelledTotal,
+      cancelledTotal: nonActiveTotal,
       cancelledBudgetSum,
       retentionRate,
-      cancelRate,
+      cancelRate: nonActiveRate,
       reasonEntries,
       donut,
       regionBars,
@@ -801,7 +822,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
               }`}
             >
               <Building2 className={`w-3.5 h-3.5 ${activeTab === 'service_status' ? 'text-emerald-100' : 'text-emerald-700'}`} />
-              <span>รพ. ใช้งาน &amp; ยกเลิกบริการ</span>
+              <span>สถานะขึ้นระบบ (Active / Non-Active)</span>
             </button>
           </div>
 
@@ -873,19 +894,19 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
 
             <div>
               <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                สถานะให้บริการ รพ.
+                สถานะขึ้นระบบ รพ.
               </label>
               <select
                 value={serviceStatusGlobalFilter}
                 onChange={(e) => {
-                  setServiceStatusGlobalFilter(e.target.value as 'all' | 'active' | 'cancelled');
+                  setServiceStatusGlobalFilter(e.target.value as 'all' | 'active' | 'non_active');
                   resetPages();
                 }}
                 className="w-full bg-slate-50 hover:bg-slate-100 border border-slate-300 text-slate-800 rounded-md px-2.5 py-1.5 focus:outline-teal-600 focus:bg-white transition-colors"
               >
-                <option value="all">ทั้งหมด (ใช้งาน &amp; ยกเลิก)</option>
-                <option value="active">ใช้งานอยู่ (Active)</option>
-                <option value="cancelled">ยกเลิกบริการ / สิ้นสุด</option>
+                <option value="all">ทั้งหมด (Active &amp; Non-Active)</option>
+                <option value="active">Active (ขึ้นระบบ: มี PO/บค./สัญญา)</option>
+                <option value="non_active">Non-Active (ยังไม่ขึ้นระบบ)</option>
               </select>
             </div>
 
@@ -2192,7 +2213,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                   <Building2 className="w-4 h-4" />
                 </div>
                 <h2 className="text-sm font-bold text-emerald-950">
-                  3. แดชบอร์ดจำนวน รพ. ที่ใช้งาน &amp; ยกเลิกบริการ (ปีงบ {fiscalYearFilter})
+                  3. แดชบอร์ดสถานะขึ้นระบบ รพ. Active vs Non-Active (ปีงบ {fiscalYearFilter})
                 </h2>
               </div>
               <button
@@ -2200,7 +2221,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                 onClick={() => setActiveTab('service_status')}
                 className="text-xs font-semibold text-emerald-800 hover:text-emerald-950 flex items-center gap-0.5 whitespace-nowrap shrink-0"
               >
-                <span>เปิดรายชื่อ รพ. ใช้งาน &amp; ยกเลิก</span>
+                <span>เปิดรายชื่อ Active &amp; Non-Active</span>
                 <ChevronRight className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -2225,7 +2246,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
 
             <div className="bg-gradient-to-b from-emerald-50/45 to-white p-4 rounded-lg border border-emerald-200 border-t-2 border-t-emerald-600">
               <div className="flex items-center justify-between text-xs text-slate-500">
-                <span className="font-semibold text-emerald-900">รพ. ที่ใช้งานอยู่ (Active)</span>
+                <span className="font-semibold text-emerald-900">Active (ขึ้นระบบแล้ว)</span>
                 <div className="w-6 h-6 rounded-md bg-emerald-100/70 text-emerald-700 flex items-center justify-center">
                   <CheckCircle2 className="w-3.5 h-3.5" />
                 </div>
@@ -2235,13 +2256,13 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                 <span className="text-xs font-normal text-slate-500 font-sans">แห่ง</span>
               </div>
               <p className="text-xs text-emerald-700 font-mono font-semibold mt-1 tabular-nums">
-                อัตราคงอยู่ {serviceAnalytics.retentionRate}% · มูลค่า {formatMillion(serviceAnalytics.activeBudgetSum)}
+                {serviceAnalytics.retentionRate}% · PO {serviceAnalytics.activeByPo} / บค. {serviceAnalytics.activeByMemo} / สัญญา {serviceAnalytics.activeByContract}
               </p>
             </div>
 
             <div className="bg-gradient-to-b from-amber-50/45 to-white p-4 rounded-lg border border-amber-200 border-t-2 border-t-amber-500">
               <div className="flex items-center justify-between text-xs text-slate-500">
-                <span className="font-semibold text-amber-900">ใช้งาน (ใกล้หมดอายุ &le;60 วัน)</span>
+                <span className="font-semibold text-amber-900">Active (ใกล้หมดอายุ &le;60 วัน)</span>
                 <div className="w-6 h-6 rounded-md bg-amber-100/70 text-amber-700 flex items-center justify-center">
                   <CalendarRange className="w-3.5 h-3.5" />
                 </div>
@@ -2251,13 +2272,13 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                 <span className="text-xs font-normal text-slate-500 font-sans">แห่ง</span>
               </div>
               <p className="text-xs text-slate-500 mt-1">
-                อยู่ระหว่างเตรียมต่อสัญญาเพื่อคงการใช้งาน
+                ขึ้นระบบแล้วแต่อยู่ระหว่างเตรียมต่อสัญญา
               </p>
             </div>
 
             <div className="bg-gradient-to-b from-rose-50/45 to-white p-4 rounded-lg border border-rose-200 border-t-2 border-t-rose-500">
               <div className="flex items-center justify-between text-xs text-slate-500">
-                <span className="font-semibold text-rose-900">ยกเลิกบริการ / สิ้นสุดสัญญา</span>
+                <span className="font-semibold text-rose-900">Non-Active (ยังไม่ขึ้นระบบ)</span>
                 <div className="w-6 h-6 rounded-md bg-rose-100/70 text-rose-700 flex items-center justify-center">
                   <XCircle className="w-3.5 h-3.5" />
                 </div>
@@ -2267,7 +2288,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                 <span className="text-xs font-normal text-slate-500 font-sans">แห่ง</span>
               </div>
               <p className="text-xs text-rose-600 font-mono font-semibold mt-1 tabular-nums">
-                คิดเป็น {serviceAnalytics.cancelRate}% · มูลค่า {formatMillion(serviceAnalytics.cancelledBudgetSum)}
+                คิดเป็น {serviceAnalytics.cancelRate}% · ยังไม่มี PO / บันทึก / เลขที่สัญญา
               </p>
             </div>
           </div>
@@ -2283,7 +2304,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                       <PieChartIcon className="w-3.5 h-3.5" />
                     </div>
                     <h2 className="text-sm font-bold text-emerald-950">
-                      สัดส่วน รพ. ใช้งาน &amp; ยกเลิกบริการ
+                      สัดส่วน Active (ขึ้นระบบ) vs Non-Active
                     </h2>
                   </div>
 
@@ -2300,7 +2321,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      สถานะบริการ
+                      สถานะขึ้นระบบ
                     </button>
                     <button
                       type="button"
@@ -2314,7 +2335,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      สาเหตุยกเลิก
+                      เอกสารอ้างอิง
                     </button>
                   </div>
                 </div>
@@ -2360,7 +2381,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                             ? serviceAnalytics.donut.arcs[hoveredServiceSlice]?.label
                             : serviceDonutMode === 'status'
                             ? 'รพ. ทั้งหมด'
-                            : 'ยกเลิกบริการ'}
+                            : 'เอกสารยืนยัน'}
                         </span>
                         <span className="text-xl font-bold text-slate-900 font-mono tabular-nums leading-tight">
                           {hoveredServiceSlice !== null
@@ -2428,7 +2449,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                       <BarChart3 className="w-3.5 h-3.5" />
                     </div>
                     <h2 className="text-sm font-bold text-emerald-950">
-                      จำนวน รพ. ใช้งาน vs ยกเลิกบริการ รายภูมิภาค
+                      จำนวน รพ. Active (ขึ้นระบบ) vs Non-Active รายภูมิภาค
                     </h2>
                   </div>
                 </div>
@@ -2437,11 +2458,11 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                   <div className="flex items-center gap-4">
                     <span className="flex items-center gap-1.5">
                       <span className="w-2.5 h-2.5 rounded-sm bg-emerald-600" />
-                      ใช้งานอยู่ (Active)
+                      Active (ขึ้นระบบ: มี PO/บันทึก/สัญญา)
                     </span>
                     <span className="flex items-center gap-1.5">
                       <span className="w-2.5 h-2.5 rounded-sm bg-rose-500" />
-                      ยกเลิกบริการ (สเกลเทียบภายในกลุ่มยกเลิก)
+                      Non-Active (ยังไม่ขึ้นระบบ)
                     </span>
                   </div>
                   {regionFilter !== 'all' && (
@@ -2536,10 +2557,10 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                           (x) => x.region === hoveredServiceRegion
                         );
                         return r
-                          ? `${r.region}: ใช้งานอยู่ ${r.active} แห่ง · ยกเลิกบริการ ${r.cancelled} แห่ง (รวม ${r.total} แห่ง)`
+                          ? `${r.region}: Active (ขึ้นระบบ) ${r.active} แห่ง · Non-Active (ยังไม่ขึ้นระบบ) ${r.cancelled} แห่ง (รวม ${r.total} แห่ง)`
                           : 'คลิกแท่งกราฟเพื่อกรองตามภูมิภาค';
                       })()
-                    : 'ตัวเลขด้านบนแท่งกราฟแสดง ใช้งาน / ยกเลิกบริการ'}
+                    : 'ตัวเลขด้านบนแท่งกราฟแสดง Active / Non-Active'}
                 </span>
               </div>
             </div>
@@ -2595,21 +2616,21 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                         : 'text-slate-600'
                     }`}
                   >
-                    ใช้งาน ({serviceAnalytics.activeTotal})
+                    Active ขึ้นระบบ ({serviceAnalytics.activeTotal})
                   </button>
                   <button
                     type="button"
                     onClick={() => {
-                      setServiceStatusFilter('cancelled');
+                      setServiceStatusFilter('non_active');
                       setServicePage(1);
                     }}
                     className={`px-2.5 py-1 rounded font-semibold ${
-                      serviceStatusFilter === 'cancelled'
+                      serviceStatusFilter === 'non_active'
                         ? 'bg-rose-600 text-white shadow-2xs'
                         : 'text-slate-600'
                     }`}
                   >
-                    ยกเลิกบริการ ({serviceAnalytics.cancelledTotal})
+                    Non-Active ยังไม่ขึ้น ({serviceAnalytics.cancelledTotal})
                   </button>
                 </div>
               </div>
@@ -2622,16 +2643,21 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                     <th className="py-2.5 px-3 font-semibold">โรงพยาบาล / H-Code</th>
                     <th className="py-2.5 px-3 font-semibold">ภูมิภาค &amp; จังหวัด</th>
                     <th className="py-2.5 px-3 font-semibold text-center">ปีงบ</th>
-                    <th className="py-2.5 px-3 font-semibold">สถานะการให้บริการ</th>
-                    <th className="py-2.5 px-3 font-semibold">วันสิ้นสุด / วันที่ยกเลิก</th>
-                    <th className="py-2.5 px-3 font-semibold">รายละเอียด / สาเหตุยกเลิก</th>
+                    <th className="py-2.5 px-3 font-semibold">สถานะขึ้นระบบ</th>
+                    <th className="py-2.5 px-3 font-semibold">วันสิ้นสุดสัญญา</th>
+                    <th className="py-2.5 px-3 font-semibold">หลักฐานขึ้นระบบ (PO / บันทึก / เลขที่สัญญา)</th>
                     <th className="py-2.5 px-3 font-semibold text-right">มูลค่าสัญญา</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {pagedServiceRows.length > 0 ? (
                     pagedServiceRows.map((hosp) => {
-                      const cancelled = isHospitalCancelled(hosp);
+                      const isNonActive = isHospitalNonActive(hosp);
+                      const isCancelledExplicit =
+                        hosp.contractStatus === 'ยกเลิกบริการ' || hosp.serviceUsageStatus === 'cancelled';
+                      const hasPo = hasHospitalPo(hosp);
+                      const hasMemo = hasHospitalMemo(hosp);
+                      const hasContract = hasHospitalContractNo(hosp);
                       const cVal =
                         hosp.contractBillingType === 'monthly_billing'
                           ? hosp.poAmount
@@ -2645,7 +2671,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                           <td className="py-2.5 px-3">
                             <div className="font-semibold text-slate-900">{formatTableHospitalName(hosp.name)}</div>
                             <div className="text-[11px] text-slate-500 font-mono">
-                              {hosp.hcode} · {hosp.contractNumber}
+                              {hosp.hcode} · {hasContract ? hosp.contractNumber : 'ไม่มีเลขสัญญา'}
                             </div>
                           </td>
                           <td className="py-2.5 px-3">
@@ -2658,21 +2684,37 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                           <td className="py-2.5 px-3 whitespace-nowrap">
                             <span
                               className={`font-semibold ${
-                                cancelled ? 'text-rose-600' : 'text-emerald-700'
+                                isNonActive ? 'text-rose-600' : 'text-emerald-700'
                               }`}
                             >
-                              {cancelled ? 'ยกเลิกบริการ' : hosp.contractStatus}
+                              {isCancelledExplicit
+                                ? 'ยกเลิกบริการ'
+                                : isNonActive
+                                ? 'Non-Active (ยังไม่ขึ้นระบบ)'
+                                : `Active · ${hosp.contractStatus}`}
                             </span>
                           </td>
                           <td className="py-2.5 px-3 font-mono tabular-nums text-slate-700">
-                            {cancelled ? hosp.cancelledDate || hosp.contractExpiryDate : hosp.contractExpiryDate}
+                            {isCancelledExplicit ? hosp.cancelledDate || hosp.contractExpiryDate : hosp.contractExpiryDate}
                           </td>
                           <td className="py-2.5 px-3 max-w-xs">
-                            <span className="text-slate-600 truncate block">
-                              {cancelled
-                                ? hosp.cancelledReason || 'สิ้นสุดสัญญาบริการ'
-                                : `AM: ${hosp.amName}`}
-                            </span>
+                            {isNonActive ? (
+                              <span className="text-rose-600 text-[11px] truncate block">
+                                {isCancelledExplicit
+                                  ? hosp.cancelledReason || 'ยกเลิกบริการ'
+                                  : 'ไม่มี PO / บันทึกข้อความ / เลขที่สัญญา'}
+                              </span>
+                            ) : (
+                              <div className="text-[11px] text-slate-600 truncate">
+                                {[
+                                  hasPo ? `PO: ${hosp.documents.po.docNumber}` : null,
+                                  hasMemo ? `บค.: ${hosp.documents.memo?.docNumber}` : null,
+                                  hasContract ? `สัญญา: ${hosp.contractNumber}` : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </div>
+                            )}
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-900 tabular-nums">
                             {hosp.contractBillingType === 'monthly_billing'

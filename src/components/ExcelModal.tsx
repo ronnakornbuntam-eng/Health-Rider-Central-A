@@ -10,7 +10,7 @@ import {
   Loader2,
   RefreshCw,
 } from 'lucide-react';
-import { HospitalContract } from '../data/contractsData';
+import { HospitalContract, isHospitalActiveOnSystem } from '../data/contractsData';
 import { formatFirestoreErrorThai } from '../firebase';
 import {
   HOSPITAL_EXCEL_COLUMNS,
@@ -151,14 +151,19 @@ export const ExcelModal: React.FC<ExcelModalProps> = ({
       });
     } else {
       csvContent +=
-        'HCODE,ชื่อโรงพยาบาล,Model,จังหวัด,CUS-ID,ประเภทโรงพยาบาล,เขตโรงพยาบาล,Update AM,ภาค,ใบสั่งจ้างเลขที่,วันเริ่มต้นสัญญา,วันสิ้นสุดสัญญา,วงเงินในใบสั่งจ้าง,ที่อยู่ รพ.,รหัสไปรษณีย์,Email ผู้รับผิดชอบ,เบอร์ผู้รับผิดชอบ\n';
+        'HCODE,ชื่อโรงพยาบาล,Model,จังหวัด,CUS-ID,ประเภทโรงพยาบาล,เขตโรงพยาบาล,Update AM,ภาค,ใบสั่งจ้างเลขที่,บันทึกข้อความ,เลขที่สัญญา,สถานะขึ้นระบบ,วันเริ่มต้นสัญญา,วันสิ้นสุดสัญญา,วงเงินในใบสั่งจ้าง,ที่อยู่ รพ.,รหัสไปรษณีย์,Email ผู้รับผิดชอบ,เบอร์ผู้รับผิดชอบ\n';
       const list =
         dataType === 'watchlist'
           ? hospitals.filter((h) => h.spentPercent >= 80 || h.daysUntilExpiry <= 60)
           : hospitals;
 
       list.forEach((h) => {
-        csvContent += `"${h.hcode}","${h.name}","${h.contractCategory}","${h.province}","${h.cusCode}","${h.hospitalType}","${h.healthDistrict || '-'}","${h.amName}","${h.region}","${h.documents?.po?.docNumber || h.contractNumber}","${h.contractStartDate}","${h.contractExpiryDate}",${h.poAmount || h.totalBudget},"${h.address?.fullAddress || '-'}","${h.address?.postalCode || '-'}","${h.amEmail || '-'}","${h.amPhone || '-'}"\n`;
+        const sysStatus = isHospitalActiveOnSystem(h)
+          ? 'Active (ขึ้นระบบ)'
+          : h.contractStatus === 'ยกเลิกบริการ'
+          ? 'ยกเลิกบริการ'
+          : 'Non-Active (ยังไม่ขึ้นระบบ)';
+        csvContent += `"${h.hcode}","${h.name}","${h.contractCategory}","${h.province}","${h.cusCode}","${h.hospitalType}","${h.healthDistrict || '-'}","${h.amName}","${h.region}","${h.documents?.po?.docNumber || '-'}","${h.documents?.memo?.docNumber || '-'}","${h.contractNumber || '-'}","${sysStatus}","${h.contractStartDate}","${h.contractExpiryDate}",${h.poAmount || h.totalBudget},"${h.address?.fullAddress || '-'}","${h.address?.postalCode || '-'}","${h.amEmail || '-'}","${h.amPhone || '-'}"\n`;
       });
     }
 
@@ -190,7 +195,7 @@ export const ExcelModal: React.FC<ExcelModalProps> = ({
                 นำเข้า / ส่งออกทะเบียนโรงพยาบาลและสัญญา (.xlsx / .csv)
               </h3>
               <p className="text-[11px] text-slate-500">
-                รองรับการเพิ่มโรงพยาบาลใหม่และอัปเดตข้อมูลเดิมอัตโนมัติด้วย HCODE / CUS-ID
+                รองรับการเพิ่มโรงพยาบาลใหม่และอัปเดตข้อมูลเดิมอัตโนมัติด้วย HCODE และชื่อโรงพยาบาลเป็นหลัก
               </p>
             </div>
           </div>
@@ -425,7 +430,8 @@ export const ExcelModal: React.FC<ExcelModalProps> = ({
                                 <th className="py-2 px-2.5 font-semibold whitespace-nowrap">ผู้รับผิดชอบ / Email</th>
                                 <th className="py-2 px-2.5 font-semibold whitespace-nowrap">Model</th>
                                 <th className="py-2 px-2.5 font-semibold whitespace-nowrap">จังหวัด / ภาค</th>
-                                <th className="py-2 px-2.5 font-semibold whitespace-nowrap">ใบสั่งจ้างเลขที่</th>
+                                <th className="py-2 px-2.5 font-semibold whitespace-nowrap">ใบสั่งจ้าง / บันทึก / เลขที่สัญญา</th>
+                                <th className="py-2 px-2.5 font-semibold whitespace-nowrap">สถานะขึ้นระบบ</th>
                                 <th className="py-2 px-2.5 font-semibold whitespace-nowrap">เริ่ม - สิ้นสุด</th>
                                 <th className="py-2 px-2.5 font-semibold text-right whitespace-nowrap">วงเงิน</th>
                               </tr>
@@ -478,7 +484,21 @@ export const ExcelModal: React.FC<ExcelModalProps> = ({
                                     {row.province} · {row.regionRaw}
                                   </td>
                                   <td className="py-2 px-2.5 font-mono text-slate-700 whitespace-nowrap">
-                                    {row.poNumber || '-'}
+                                    <div>PO: {row.poNumber || '-'}</div>
+                                    <div className="text-[10px] text-slate-500">
+                                      บค.: {row.memoNumber || '-'} · สัญญา: {row.contractNumber || '-'}
+                                    </div>
+                                  </td>
+                                  <td className="py-2 px-2.5 whitespace-nowrap">
+                                    {row.isSystemActive ? (
+                                      <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold">
+                                        Active (ขึ้นระบบ)
+                                      </span>
+                                    ) : (
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">
+                                        Non-Active (ยังไม่ขึ้นระบบ)
+                                      </span>
+                                    )}
                                   </td>
                                   <td className="py-2 px-2.5 font-mono text-slate-600 whitespace-nowrap">
                                     {row.startDateIso || '-'} → {row.endDateIso || '-'}
