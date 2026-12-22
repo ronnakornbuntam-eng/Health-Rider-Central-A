@@ -63,6 +63,7 @@ export interface QuotationFormData {
 
 export const DEFAULT_CENTRAL_PREPARER = 'ชัยวัฒน์ โฉมศรี';
 export const DEFAULT_CENTRAL_APPROVER = 'คุณภาณุพล นฤสิงห์สำราญ';
+export const LOCKED_CONTRACT_TYPE_TEXT = 'ราคาไม่จำกัดปริมาณ';
 
 // ============================================================================
 // DECLARATIVE PDF OVERLAY FIELD COORDINATE MAP (in Template Units)
@@ -525,7 +526,7 @@ export const EMPTY_QUOTATION_DATA: QuotationFormData = {
   serviceVolumeText: 'ตามการใช้งานจริงในแต่ละเดือน',
   servicePeriodText: '',
   deliveryMethodText: 'จัดส่งผ่านระบบพัสดุหรือไรเดอร์',
-  contractTypeText: 'ราคาคงที่ไม่จำกัดปริมาณ',
+  contractTypeText: LOCKED_CONTRACT_TYPE_TEXT,
   quantity: '1',
   unitPrice: '',
   manualSubtotalEnabled: false,
@@ -1177,7 +1178,7 @@ export async function generateQuotationPdfBytes(
   drawFieldText('serviceVolumeText', data.serviceVolumeText);
   drawFieldText('servicePeriodText', data.servicePeriodText);
   drawFieldText('deliveryMethodText', data.deliveryMethodText);
-  drawFieldText('contractTypeText', data.contractTypeText);
+  drawFieldText('contractTypeText', LOCKED_CONTRACT_TYPE_TEXT);
 
   // Mask optional extra budget note row embedded in original PDF template
   if (maskEnabled) {

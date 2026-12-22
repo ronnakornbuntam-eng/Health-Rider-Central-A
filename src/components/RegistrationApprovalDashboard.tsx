@@ -95,6 +95,7 @@ export const RegistrationApprovalDashboard: React.FC<RegistrationApprovalDashboa
       if (q) {
         return (
           r.name.toLowerCase().includes(q) ||
+          (r.username || '').toLowerCase().includes(q) ||
           r.email.toLowerCase().includes(q) ||
           r.phone.toLowerCase().includes(q)
         );
@@ -126,6 +127,8 @@ export const RegistrationApprovalDashboard: React.FC<RegistrationApprovalDashboa
         requestId: approvingReq.id,
         uid: approvingReq.uid,
         name: approvingReq.name,
+        username: approvingReq.username,
+        phone: approvingReq.phone,
         email: approvingReq.email,
         approvedRegion: selectedApproveRegion,
         role: selectedApproveRole,
@@ -274,8 +277,8 @@ export const RegistrationApprovalDashboard: React.FC<RegistrationApprovalDashboa
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                   <tr>
-                    <th className="px-4 py-3">ผู้สมัคร</th>
-                    <th className="px-4 py-3">เบอร์โทร / รหัสพนักงาน</th>
+                    <th className="px-4 py-3">ผู้สมัคร / Username</th>
+                    <th className="px-4 py-3">เบอร์โทรศัพท์</th>
                     <th className="px-4 py-3">ทีม / ภูมิภาค</th>
                     <th className="px-4 py-3">วันที่สมัคร</th>
                     <th className="px-4 py-3">สถานะ</th>
@@ -289,6 +292,9 @@ export const RegistrationApprovalDashboard: React.FC<RegistrationApprovalDashboa
                       <tr key={req.id} className="hover:bg-slate-50/70">
                         <td className="px-4 py-3">
                           <div className="font-bold text-slate-900">{req.name}</div>
+                          {req.username && (
+                            <div className="text-[11px] font-mono font-semibold text-sky-700">@{req.username}</div>
+                          )}
                           <div className="text-[11px] font-mono text-slate-500">{req.email}</div>
                         </td>
                         <td className="px-4 py-3 text-slate-700">
@@ -426,6 +432,9 @@ export const RegistrationApprovalDashboard: React.FC<RegistrationApprovalDashboa
             <div className="p-5 space-y-3 text-xs">
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
                 <div className="font-bold text-sm text-slate-900">{viewingReq.name}</div>
+                {viewingReq.username && (
+                  <div className="text-xs font-mono font-semibold text-sky-700">@{viewingReq.username}</div>
+                )}
                 <div className="flex items-center gap-2 text-slate-600">
                   <Mail className="w-3.5 h-3.5 text-slate-400" />
                   <span className="font-mono">{viewingReq.email}</span>

@@ -22,6 +22,7 @@ import {
   User,
   ChevronUp,
   ChevronDown,
+  AtSign,
 } from 'lucide-react';
 import {
   signInWithEmailPassword,
@@ -31,6 +32,7 @@ import {
   resendVerificationEmailForCurrentUser,
   refreshCurrentAuthStatus,
   signOutUser,
+  updateMySalesRepPhone,
 } from '../firebase';
 import {
   RbacUserProfile,
@@ -40,6 +42,9 @@ import {
   RBAC_REGION_LABELS,
   RBAC_REGIONS,
   REGISTRATION_STATUS_LABELS,
+  normalizeUsername,
+  validateUsernameThai,
+  USERNAME_REGEX,
 } from '../types/rbac';
 
 interface EnterpriseGatewayProps {
@@ -49,6 +54,7 @@ interface EnterpriseGatewayProps {
   initialError?: string | null;
   isAuthenticatedView?: boolean;
   userProfile?: RbacUserProfile | null;
+  onUserProfileUpdate?: (profile: RbacUserProfile) => void;
   onLogout?: () => void;
   onOpenUserManagement?: () => void;
 }
@@ -84,6 +90,7 @@ export const EnterpriseGateway: React.FC<EnterpriseGatewayProps> = ({
   initialError = null,
   isAuthenticatedView = false,
   userProfile,
+  onUserProfileUpdate,
   onLogout,
   onOpenUserManagement,
 }) => {
@@ -99,6 +106,7 @@ export const EnterpriseGateway: React.FC<EnterpriseGatewayProps> = ({
 
   // Registration Form state
   const [regName, setRegName] = useState<string>('');
+  const [regUsername, setRegUsername] = useState<string>('');
   const [regEmail, setRegEmail] = useState<string>('');
   const [regPhone, setRegPhone] = useState<string>('');
   const [regRegion, setRegRegion] = useState<RbacRegion>('central');
@@ -109,6 +117,14 @@ export const EnterpriseGateway: React.FC<EnterpriseGatewayProps> = ({
   // Status page action states
   const [isRefreshingStatus, setIsRefreshingStatus] = useState<boolean>(false);
   const [isResendingVerify, setIsResendingVerify] = useState<boolean>(false);
+
+  // Authenticated sales rep phone editor
+  const [salesPhoneInput, setSalesPhoneInput] = useState<string>(userProfile?.phone || '');
+  const [isSavingSalesPhone, setIsSavingSalesPhone] = useState<boolean>(false);
+
+  useEffect(() => {
+    setSalesPhoneInput(userProfile?.phone || '');
+  }, [userProfile?.phone]);
 
   // Registration form scroll controls
   const regScrollRef = useRef<HTMLDivElement>(null);
@@ -154,6 +170,29 @@ export const EnterpriseGateway: React.FC<EnterpriseGatewayProps> = ({
     if (initialError) setAuthError(initialError);
   }, [initialError]);
 
+  const handleSaveSalesPhone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!userProfile) return;
+    setAuthError(null);
+    setInfoMessage(null);
+    const cleaned = salesPhoneInput.trim();
+    if (!cleaned) {
+      setAuthError('กรุณากรอกเบอร์โทรศัพท์ผู้แทนขาย');
+      return;
+    }
+    setIsSavingSalesPhone(true);
+    try {
+      const savedPhone = await updateMySalesRepPhone(userProfile.uid, cleaned);
+      setSalesPhoneInput(savedPhone);
+      onUserProfileUpdate?.({ ...userProfile, phone: savedPhone });
+      setInfoMessage('บันทึกเบอร์โทรศัพท์ผู้แทนขายเรียบร้อยแล้ว — ระบบจะนำไปกรอกอัตโนมัติในใบเสนอราคาและโรงพยาบาลใหม่');
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'ไม่สามารถบันทึกเบอร์โทรศัพท์ได้');
+    } finally {
+      setIsSavingSalesPhone(false);
+    }
+  };
+
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
@@ -183,6 +222,12 @@ export const EnterpriseGateway: React.FC<EnterpriseGatewayProps> = ({
     setAuthError(null);
     setInfoMessage(null);
 
+    const normalizedRegUsername = normalizeUsername(regUsername);
+    const usernameErr = validateUsernameThai(normalizedRegUsername);
+    if (usernameErr) {
+      setAuthError(usernameErr);
+      return;
+    }
     const normalizedRegEmail = regEmail.trim().toLowerCase();
     if (!normalizedRegEmail.endsWith('@gmail.com')) {
       setAuthError('กรุณาใช้อีเมล @gmail.com ในการสมัครใช้งานเท่านั้น');
@@ -206,6 +251,7 @@ export const EnterpriseGateway: React.FC<EnterpriseGatewayProps> = ({
     try {
       const nextGate = await registerFirstTimeAccount({
         name: regName,
+        username: normalizedRegUsername,
         email: normalizedRegEmail,
         phone: regPhone,
         requestedRegion: regRegion,
@@ -438,6 +484,65 @@ export const EnterpriseGateway: React.FC<EnterpriseGatewayProps> = ({
           </div>
         </div>
 
+        {/* Sales Representative Profile Card */}
+        <form
+          onSubmit={handleSaveSalesPhone}
+          className="p-4 rounded-xl bg-teal-50/50 border border-teal-200 space-y-3"
+        >
+          <div className="flex items-center gap-2">
+            <UserCheck className="w-4 h-4 text-teal-700 shrink-0" />
+            <div>
+              <h3 className="text-xs font-bold text-slate-900">
+                ข้อมูลผู้แทนขายประจำตัว (Auto-fill ใบเสนอราคา &amp; เพิ่มโรงพยาบาล)
+              </h3>
+              <p className="text-[11px] text-slate-600">
+                ระบบจะนำชื่อ เบอร์โทรศัพท์ และอีเมลนี้ไปกรอกในใบเสนอราคาและแบบฟอร์มโรงพยาบาลใหม่อัตโนมัติ
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="p-2.5 rounded-lg bg-white border border-slate-200">
+              <div className="text-[11px] text-slate-500">ชื่อผู้แทนขาย</div>
+              <div className="font-semibold text-slate-900 mt-0.5">{userProfile.name}</div>
+            </div>
+            <div className="p-2.5 rounded-lg bg-white border border-slate-200">
+              <div className="text-[11px] text-slate-500">อีเมลผู้แทนขาย</div>
+              <div className="font-mono font-semibold text-slate-900 mt-0.5 truncate">{userProfile.email}</div>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-semibold text-slate-700">
+              เบอร์โทรศัพท์ผู้แทนขาย
+            </label>
+            <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+              <div className="relative flex-1 min-w-[200px]">
+                <Phone className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="tel"
+                  value={salesPhoneInput}
+                  onChange={(e) => setSalesPhoneInput(e.target.value)}
+                  placeholder="เช่น 081-234-5678"
+                  className="w-full pl-8 pr-3 py-2 text-xs rounded-lg border border-slate-300 bg-white font-mono focus:outline-teal-600"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isSavingSalesPhone}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 shrink-0"
+              >
+                {isSavingSalesPhone ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                )}
+                <span>บันทึกเบอร์โทร</span>
+              </button>
+            </div>
+          </div>
+        </form>
+
         {authError && (
           <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-start gap-2">
             <AlertOctagon className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
@@ -521,6 +626,12 @@ export const EnterpriseGateway: React.FC<EnterpriseGatewayProps> = ({
               <span className="text-slate-500">ชื่อผู้สมัคร:</span>
               <span className="font-bold text-slate-900">{req.name}</span>
             </div>
+            {req.username && (
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Username:</span>
+                <span className="font-mono font-semibold text-sky-700">@{req.username}</span>
+              </div>
+            )}
             <div className="flex justify-between gap-2">
               <span className="text-slate-500">อีเมล:</span>
               <span className="font-mono text-slate-800">{req.email}</span>
@@ -564,7 +675,7 @@ export const EnterpriseGateway: React.FC<EnterpriseGatewayProps> = ({
               <span className="leading-snug">
                 {gateState.emailVerified
                   ? 'ยืนยันอีเมลเรียบร้อยแล้ว'
-                  : 'กรุณากดลิงก์ยืนยันในอีเมลบริษัทของคุณ'}
+                  : 'กรุณากดลิงก์ยืนยันใน Gmail ของคุณ'}
               </span>
             </div>
             {!gateState.emailVerified && (
@@ -609,6 +720,31 @@ export const EnterpriseGateway: React.FC<EnterpriseGatewayProps> = ({
                 <RefreshCw className="w-4 h-4" />
               )}
               <span>{isApproved ? 'เข้าสู่ระบบ Dashboard' : 'ตรวจสอบสถานะล่าสุด'}</span>
+            </button>
+          )}
+          {(isPending || isRejected) && req && (
+            <button
+              type="button"
+              onClick={async () => {
+                setRegName(req.name || '');
+                setRegUsername(req.username || '');
+                setRegEmail(req.email || '');
+                setRegPhone(req.phone || '');
+                setRegRegion(req.requestedRegion || 'central');
+                setAuthError(null);
+                setInfoMessage('กรอกข้อมูลและรหัสผ่านเดิมเพื่อส่งคำขอสมัครใหม่ได้ทันที');
+                try {
+                  await signOutUser();
+                } catch {
+                  // ignore sign-out error
+                }
+                onGateStateChange?.(null);
+                setMode('register');
+              }}
+              className="w-full py-2.5 px-4 bg-white hover:bg-sky-50 border border-sky-300 text-sky-700 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>สมัครใหม่ / แก้ไขคำขอด้วยอีเมลนี้</span>
             </button>
           )}
           <button
@@ -888,6 +1024,38 @@ export const EnterpriseGateway: React.FC<EnterpriseGatewayProps> = ({
                 placeholder="เช่น สมชาย ใจดี"
                 className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-600"
               />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Username เฉพาะ (ไม่ซ้ำกับผู้อื่น) <span className="text-rose-500">*</span>
+              </label>
+              <div className="relative">
+                <AtSign className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  required
+                  minLength={4}
+                  maxLength={30}
+                  value={regUsername}
+                  onChange={(e) => setRegUsername(normalizeUsername(e.target.value))}
+                  placeholder="เช่น somchai.hr"
+                  className="w-full pl-9 pr-3.5 py-2 rounded-xl border border-slate-300 font-mono text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-600"
+                />
+              </div>
+              <p
+                className={`text-[10px] mt-1 ${
+                  regUsername
+                    ? USERNAME_REGEX.test(regUsername)
+                      ? 'text-emerald-700 font-semibold'
+                      : 'text-rose-600'
+                    : 'text-slate-500'
+                }`}
+              >
+                {regUsername && USERNAME_REGEX.test(regUsername)
+                  ? `✓ รูปแบบถูกต้อง (@${regUsername}) — ระบบจะตรวจสอบไม่ให้ซ้ำเมื่อกดส่งคำขอ`
+                  : '4–30 ตัวอักษร ใช้ภาษาอังกฤษพิมพ์เล็ก (a-z), ตัวเลข (0-9), จุด (.), _ หรือ -'}
+              </p>
             </div>
 
             <div>

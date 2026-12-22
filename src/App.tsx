@@ -1158,6 +1158,7 @@ export default function App() {
               <QuotationGeneratorDashboard
                 hospitals={hospitals}
                 currentRole={currentRole}
+                userProfile={userProfile}
                 preselectedHospital={quotationPreselectedHospital}
                 onClearPreselectedHospital={() => setQuotationPreselectedHospital(null)}
                 quotations={quotations}
@@ -1248,6 +1249,7 @@ export default function App() {
                   onAuthSuccess={handleAuthSuccess}
                   isAuthenticatedView
                   userProfile={userProfile}
+                  onUserProfileUpdate={(updated) => setUserProfile(updated)}
                   onLogout={handleLogout}
                   onOpenUserManagement={() => setCurrentView('users')}
                 />
@@ -1284,6 +1286,7 @@ export default function App() {
         <HospitalFormModal
           hospital={editingHospital}
           currentRole={currentRole}
+          userProfile={userProfile}
           onClose={() => {
             setEditingHospital(null);
             setIsAddingHospital(false);

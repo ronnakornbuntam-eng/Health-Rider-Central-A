@@ -29,9 +29,11 @@ import {
   Upload,
 } from 'lucide-react';
 import { HospitalContract, RoleConfig } from '../data/contractsData';
+import { RbacUserProfile } from '../types/rbac';
 import {
   QuotationFormData,
   EMPTY_QUOTATION_DATA,
+  LOCKED_CONTRACT_TYPE_TEXT,
   DEFAULT_CENTRAL_PREPARER,
   DEFAULT_CENTRAL_APPROVER,
   A4_PAGE_SIZE,
@@ -60,6 +62,7 @@ import {
 interface QuotationGeneratorDashboardProps {
   hospitals: HospitalContract[];
   currentRole: RoleConfig;
+  userProfile?: RbacUserProfile | null;
   preselectedHospital?: HospitalContract | null;
   onClearPreselectedHospital?: () => void;
   quotations?: QuotationFirestoreRecord[];
@@ -117,9 +120,42 @@ function getStatusMeta(status: QuotationFirestoreRecord['status']) {
   };
 }
 
+const DIRECTOR_PREFIX = 'ผู้อำนวยการโรงพยาบาล';
+
+function cleanValOrEmpty(v?: string): string {
+  const trimmed = (v || '').trim();
+  return trimmed === '-' ? '' : trimmed;
+}
+
+function parseAgencyValue(raw: string): { mode: 'director' | 'other'; namePart: string } {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return { mode: 'director', namePart: '' };
+  if (trimmed.startsWith(DIRECTOR_PREFIX)) {
+    return { mode: 'director', namePart: trimmed.slice(DIRECTOR_PREFIX.length).trim() };
+  }
+  const altPrefix = 'ผู้อำนวยการ โรงพยาบาล';
+  if (trimmed.startsWith(altPrefix)) {
+    return { mode: 'director', namePart: trimmed.slice(altPrefix.length).trim() };
+  }
+  return { mode: 'other', namePart: trimmed };
+}
+
+function formatDirectorAgency(hospitalOrSuffix: string): string {
+  const cleaned = hospitalOrSuffix
+    .trim()
+    .replace(/^ผู้อำนวยการ\s*โรงพยาบาล\s*/, '')
+    .replace(/^ผู้อำนวยการ\s*รพ\.?\s*/, '')
+    .replace(/^ผู้อำนวยการ\s*/, '')
+    .replace(/^โรงพยาบาล\s*/, '')
+    .replace(/^รพ\.?\s*/, '')
+    .trim();
+  return cleaned ? `${DIRECTOR_PREFIX}${cleaned}` : '';
+}
+
 export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardProps> = ({
   hospitals,
   currentRole,
+  userProfile,
   preselectedHospital,
   onClearPreselectedHospital,
   quotations: externalQuotations,
@@ -131,6 +167,19 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
 }) => {
   const initialAuto = useMemo(() => getNextQuotationSequence([]), []);
 
+  const defaultAmName = useMemo(
+    () => cleanValOrEmpty(userProfile?.name) || cleanValOrEmpty(currentRole.amName),
+    [userProfile?.name, currentRole.amName]
+  );
+  const defaultAmPhone = useMemo(
+    () => cleanValOrEmpty(userProfile?.phone),
+    [userProfile?.phone]
+  );
+  const defaultAmEmail = useMemo(
+    () => cleanValOrEmpty(userProfile?.email),
+    [userProfile?.email]
+  );
+
   const [internalRecords, setInternalRecords] = useState<QuotationFirestoreRecord[]>([]);
   const [internalLoading, setInternalLoading] = useState<boolean>(externalQuotations === undefined);
   const [internalError, setInternalError] = useState<string | null>(null);
@@ -141,7 +190,15 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
     ...EMPTY_QUOTATION_DATA,
     quotationNumber: initialAuto.quotationNumber,
     issueDate: getTodayThaiFormattedDate(),
+    unitName: 'ธุรกรรม',
+    contractTypeText: LOCKED_CONTRACT_TYPE_TEXT,
+    amName: cleanValOrEmpty(userProfile?.name) || cleanValOrEmpty(currentRole.amName),
+    amPhone: cleanValOrEmpty(userProfile?.phone),
+    amEmail: cleanValOrEmpty(userProfile?.email),
   }));
+  const [agencyMode, setAgencyMode] = useState<'director' | 'other'>('director');
+  const [directorSuffix, setDirectorSuffix] = useState<string>('');
+  const [unitMode, setUnitMode] = useState<'transaction' | 'other'>('transaction');
   const [centralPreparerName, setCentralPreparerName] = useState<string>(DEFAULT_CENTRAL_PREPARER);
   const [centralApproverName, setCentralApproverName] = useState<string>(DEFAULT_CENTRAL_APPROVER);
   const [centralReviewNote, setCentralReviewNote] = useState<string>('');
@@ -225,13 +282,51 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
     return () => unsub();
   }, [currentRole.isCentralAdmin, externalQuotations]);
 
+  const syncModesFromFormData = (fd: QuotationFormData) => {
+    const parsedAgency = parseAgencyValue(fd.agencyName);
+    setAgencyMode(parsedAgency.mode);
+    setDirectorSuffix(parsedAgency.mode === 'director' ? parsedAgency.namePart : '');
+    setUnitMode((fd.unitName || '').trim() === 'ธุรกรรม' || !(fd.unitName || '').trim() ? 'transaction' : 'other');
+  };
+
+  // Auto-fill sales rep profile on new drafts when userProfile loads/updates
+  useEffect(() => {
+    if (activeRecordId !== null) return;
+    if (!defaultAmName && !defaultAmPhone && !defaultAmEmail) return;
+    setFormData((prev) => {
+      const nextAmName = prev.amName.trim() ? prev.amName : defaultAmName;
+      const nextAmPhone = prev.amPhone.trim() ? prev.amPhone : defaultAmPhone;
+      const nextAmEmail = prev.amEmail.trim() ? prev.amEmail : defaultAmEmail;
+      if (
+        nextAmName === prev.amName &&
+        nextAmPhone === prev.amPhone &&
+        nextAmEmail === prev.amEmail
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        amName: nextAmName,
+        amPhone: nextAmPhone,
+        amEmail: nextAmEmail,
+      };
+    });
+  }, [activeRecordId, defaultAmName, defaultAmPhone, defaultAmEmail]);
+
   // Open specific quotation when navigated from Central Requests Hub
   useEffect(() => {
     if (!initialSelectedQuotationId) return;
     const target = records.find((r) => r.id === initialSelectedQuotationId);
     if (target) {
+      const normalizedData: QuotationFormData = {
+        ...target.formData,
+        vatMode: 'exempt',
+        customVatAmount: '0.00',
+        contractTypeText: LOCKED_CONTRACT_TYPE_TEXT,
+      };
       setActiveRecordId(target.id);
-      setFormData({ ...target.formData, vatMode: 'exempt', customVatAmount: '0.00' });
+      setFormData(normalizedData);
+      syncModesFromFormData(normalizedData);
       setCentralPreparerName(target.centralPreparerName || DEFAULT_CENTRAL_PREPARER);
       setCentralApproverName(target.centralApproverName || DEFAULT_CENTRAL_APPROVER);
       setCentralReviewNote(target.reviewNote || '');
@@ -321,15 +416,25 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
           hosp.address.postalCode || '',
         ].filter(Boolean);
 
+    const autoDirectorAgency = formatDirectorAgency(hosp.name);
+    const cleanedSuffix = hosp.name
+      .trim()
+      .replace(/^โรงพยาบาล\s*/, '')
+      .replace(/^รพ\.?\s*/, '')
+      .trim();
+    setAgencyMode('director');
+    setDirectorSuffix(cleanedSuffix);
+
     setFormData((prev) => ({
       ...prev,
       hospitalName: hosp.name,
       hospitalAddress: addrParts.join(' '),
-      agencyName: `ผู้อำนวยการ ${hosp.name}`,
+      agencyName: autoDirectorAgency || `${DIRECTOR_PREFIX}${hosp.name.trim()}`,
       budgetLimit: '',
-      amName: hosp.amName || prev.amName,
-      amPhone: hosp.amPhone || prev.amPhone,
-      amEmail: hosp.amEmail || prev.amEmail,
+      contractTypeText: LOCKED_CONTRACT_TYPE_TEXT,
+      amName: cleanValOrEmpty(hosp.amName) || prev.amName || defaultAmName,
+      amPhone: cleanValOrEmpty(hosp.amPhone) || prev.amPhone || defaultAmPhone,
+      amEmail: cleanValOrEmpty(hosp.amEmail) || prev.amEmail || defaultAmEmail,
     }));
     setSelectedPresetHospitalId(hosp.id);
     onNotify?.(`ดึงข้อมูล ${hosp.name} เข้าสู่แบบฟอร์มแล้ว`);
@@ -348,8 +453,16 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
   }, [preselectedHospital]);
 
   const handleSelectRecord = (rec: QuotationFirestoreRecord) => {
+    const normalizedData: QuotationFormData = {
+      ...rec.formData,
+      budgetLimit: '',
+      vatMode: 'exempt',
+      customVatAmount: '0.00',
+      contractTypeText: LOCKED_CONTRACT_TYPE_TEXT,
+    };
     setActiveRecordId(rec.id);
-    setFormData({ ...rec.formData, budgetLimit: '', vatMode: 'exempt', customVatAmount: '0.00' });
+    setFormData(normalizedData);
+    syncModesFromFormData(normalizedData);
     setCentralPreparerName(rec.centralPreparerName || DEFAULT_CENTRAL_PREPARER);
     setCentralApproverName(rec.centralApproverName || DEFAULT_CENTRAL_APPROVER);
     setCentralReviewNote(rec.reviewNote || '');
@@ -363,7 +476,15 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
       ...EMPTY_QUOTATION_DATA,
       quotationNumber: nextAutoSeq.quotationNumber,
       issueDate: getTodayThaiFormattedDate(),
+      unitName: 'ธุรกรรม',
+      contractTypeText: LOCKED_CONTRACT_TYPE_TEXT,
+      amName: defaultAmName,
+      amPhone: defaultAmPhone,
+      amEmail: defaultAmEmail,
     });
+    setAgencyMode('director');
+    setDirectorSuffix('');
+    setUnitMode('transaction');
     setCentralPreparerName(DEFAULT_CENTRAL_PREPARER);
     setCentralApproverName(DEFAULT_CENTRAL_APPROVER);
     setCentralReviewNote('');
@@ -442,7 +563,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
     key: K,
     value: QuotationFormData[K]
   ) => {
-    if (isFormLockedForUser || key === 'quotationNumber') return;
+    if (isFormLockedForUser || key === 'quotationNumber' || key === 'contractTypeText') return;
     setFormData((prev) => ({ ...prev, [key]: value }));
   };
 
@@ -482,6 +603,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
         formData: {
           ...formData,
           quotationNumber: docNum,
+          contractTypeText: LOCKED_CONTRACT_TYPE_TEXT,
         },
         centralPreparerName,
         centralApproverName,
@@ -521,7 +643,10 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
         centralApproverName: centralApproverName.trim() || DEFAULT_CENTRAL_APPROVER,
         approvedAtLabel: formatApprovalTimestamp(),
         reviewNote: centralReviewNote,
-        formData,
+        formData: {
+          ...formData,
+          contractTypeText: LOCKED_CONTRACT_TYPE_TEXT,
+        },
       });
       onNotify?.(
         `ส่วนกลางอนุมัติใบเสนอราคา ${activeRecord.quotationNumber} แล้ว — ปลดล็อก Download PDF สำเร็จ`
@@ -641,7 +766,15 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
       ...EMPTY_QUOTATION_DATA,
       quotationNumber: preservedDocNo,
       issueDate: getTodayThaiFormattedDate(),
+      unitName: 'ธุรกรรม',
+      contractTypeText: LOCKED_CONTRACT_TYPE_TEXT,
+      amName: defaultAmName,
+      amPhone: defaultAmPhone,
+      amEmail: defaultAmEmail,
     });
+    setAgencyMode('director');
+    setDirectorSuffix('');
+    setUnitMode('transaction');
     setSelectedPresetHospitalId('');
     setHasAttemptedSubmit(false);
     onNotify?.(`รีเซ็ตข้อมูลกลับเป็นค่าเริ่มต้น (คงเลขที่ ${preservedDocNo})`);
@@ -658,7 +791,15 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
     setFormData({
       ...EMPTY_QUOTATION_DATA,
       quotationNumber: preservedDocNo,
+      unitName: 'ธุรกรรม',
+      contractTypeText: LOCKED_CONTRACT_TYPE_TEXT,
+      amName: defaultAmName,
+      amPhone: defaultAmPhone,
+      amEmail: defaultAmEmail,
     });
+    setAgencyMode('director');
+    setDirectorSuffix('');
+    setUnitMode('transaction');
     setSelectedPresetHospitalId('');
     setHasAttemptedSubmit(false);
     onNotify?.(`ล้างข้อมูลแบบฟอร์มเรียบร้อยแล้ว (คงเลขที่ ${preservedDocNo})`);
@@ -1181,21 +1322,92 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                ชื่อหน่วยงาน (ช่อง "เรียน") <span className="text-rose-600">*</span>
-              </label>
-              <input
-                type="text"
-                disabled={isFormLockedForUser}
-                value={formData.agencyName}
-                onChange={(e) => updateField('agencyName', e.target.value)}
-                placeholder="เช่น ผู้อำนวยการ โรงพยาบาลเขาวง"
-                className={`w-full px-3 py-2 text-xs rounded-lg border focus:outline-teal-600 disabled:opacity-70 ${
-                  showError('agencyName')
-                    ? 'border-rose-400 bg-rose-50/40'
-                    : 'border-slate-300 bg-slate-50 focus:bg-white'
-                }`}
-              />
+              <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
+                <label className="text-xs font-semibold text-slate-700">
+                  เรียน หน่วยงาน <span className="text-rose-600">*</span>
+                </label>
+                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    disabled={isFormLockedForUser}
+                    onClick={() => {
+                      setAgencyMode('director');
+                      const fallbackSuffix =
+                        directorSuffix ||
+                        formData.hospitalName
+                          .trim()
+                          .replace(/^โรงพยาบาล\s*/, '')
+                          .replace(/^รพ\.?\s*/, '')
+                          .trim();
+                      setDirectorSuffix(fallbackSuffix);
+                      updateField('agencyName', formatDirectorAgency(fallbackSuffix));
+                    }}
+                    className={`px-2.5 py-1 rounded-md transition-colors disabled:opacity-50 cursor-pointer ${
+                      agencyMode === 'director'
+                        ? 'bg-teal-700 text-white font-semibold'
+                        : 'text-slate-600 hover:bg-slate-200/70'
+                    }`}
+                  >
+                    ผู้อำนวยการโรงพยาบาล...
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isFormLockedForUser}
+                    onClick={() => {
+                      setAgencyMode('other');
+                      if (formData.agencyName.startsWith(DIRECTOR_PREFIX)) {
+                        updateField('agencyName', '');
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded-md transition-colors disabled:opacity-50 cursor-pointer ${
+                      agencyMode === 'other'
+                        ? 'bg-teal-700 text-white font-semibold'
+                        : 'text-slate-600 hover:bg-slate-200/70'
+                    }`}
+                  >
+                    อื่นๆ (กรอกเอง)
+                  </button>
+                </div>
+              </div>
+
+              {agencyMode === 'director' ? (
+                <div
+                  className={`flex items-stretch rounded-lg border overflow-hidden ${
+                    showError('agencyName')
+                      ? 'border-rose-400 bg-rose-50/40'
+                      : 'border-slate-300 bg-slate-50 focus-within:bg-white focus-within:border-teal-600'
+                  }`}
+                >
+                  <span className="px-2.5 py-2 text-xs font-semibold text-teal-900 bg-teal-50 border-r border-slate-200 flex items-center shrink-0">
+                    {DIRECTOR_PREFIX}
+                  </span>
+                  <input
+                    type="text"
+                    disabled={isFormLockedForUser}
+                    value={directorSuffix}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDirectorSuffix(val);
+                      updateField('agencyName', formatDirectorAgency(val));
+                    }}
+                    placeholder="ระบุชื่อโรงพยาบาล เช่น เขาวง"
+                    className="w-full px-3 py-2 text-xs bg-transparent focus:outline-none disabled:opacity-70"
+                  />
+                </div>
+              ) : (
+                <input
+                  type="text"
+                  disabled={isFormLockedForUser}
+                  value={formData.agencyName}
+                  onChange={(e) => updateField('agencyName', e.target.value)}
+                  placeholder="ระบุผู้รับเอกสารหรือหน่วยงาน เช่น นายแพทย์สาธารณสุขจังหวัด..."
+                  className={`w-full px-3 py-2 text-xs rounded-lg border focus:outline-teal-600 disabled:opacity-70 ${
+                    showError('agencyName')
+                      ? 'border-rose-400 bg-rose-50/40'
+                      : 'border-slate-300 bg-slate-50 focus:bg-white'
+                  }`}
+                />
+              )}
               {showError('agencyName') && (
                 <p className="text-[11px] text-rose-600 mt-1">{showError('agencyName')}</p>
               )}
@@ -1228,40 +1440,65 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
             </div>
 
             <div>
-              <div className="flex items-center justify-between mb-1">
+              <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
                 <label className="text-xs font-semibold text-slate-700">
                   หน่วยนับ <span className="text-rose-600">*</span>
                 </label>
-                <div className="flex items-center gap-1.5 text-[11px]">
-                  {['Transaction', 'ธุรกรรม', 'ครั้ง', 'เดือน'].map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      disabled={isFormLockedForUser}
-                      onClick={() => updateField('unitName', preset)}
-                      className={`px-2 py-0.5 rounded border transition-colors disabled:opacity-50 ${
-                        formData.unitName === preset
-                          ? 'bg-teal-50 border-teal-600 text-teal-800 font-semibold'
-                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                      }`}
-                    >
-                      {preset}
-                    </button>
-                  ))}
+                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    disabled={isFormLockedForUser}
+                    onClick={() => {
+                      setUnitMode('transaction');
+                      updateField('unitName', 'ธุรกรรม');
+                    }}
+                    className={`px-2.5 py-1 rounded-md transition-colors disabled:opacity-50 cursor-pointer ${
+                      unitMode === 'transaction'
+                        ? 'bg-teal-700 text-white font-semibold'
+                        : 'text-slate-600 hover:bg-slate-200/70'
+                    }`}
+                  >
+                    ธุรกรรม
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isFormLockedForUser}
+                    onClick={() => {
+                      setUnitMode('other');
+                      if (formData.unitName === 'ธุรกรรม') {
+                        updateField('unitName', '');
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded-md transition-colors disabled:opacity-50 cursor-pointer ${
+                      unitMode === 'other'
+                        ? 'bg-teal-700 text-white font-semibold'
+                        : 'text-slate-600 hover:bg-slate-200/70'
+                    }`}
+                  >
+                    อื่นๆ (กรอกเอง)
+                  </button>
                 </div>
               </div>
-              <input
-                type="text"
-                disabled={isFormLockedForUser}
-                value={formData.unitName}
-                onChange={(e) => updateField('unitName', e.target.value)}
-                placeholder="เช่น Transaction / ธุรกรรม / ครั้ง / เดือน"
-                className={`w-full px-3 py-2 text-xs rounded-lg border focus:outline-teal-600 disabled:opacity-70 ${
-                  showError('unitName')
-                    ? 'border-rose-400 bg-rose-50/40'
-                    : 'border-slate-300 bg-slate-50 focus:bg-white'
-                }`}
-              />
+              {unitMode === 'transaction' ? (
+                <div className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 bg-slate-100 text-slate-800 font-semibold flex items-center justify-between">
+                  <span>ธุรกรรม</span>
+                  <span className="text-[11px] font-normal text-slate-500">ค่ามาตรฐาน</span>
+                </div>
+              ) : (
+                <input
+                  type="text"
+                  maxLength={16}
+                  disabled={isFormLockedForUser}
+                  value={formData.unitName}
+                  onChange={(e) => updateField('unitName', e.target.value)}
+                  placeholder="ระบุหน่วยนับเอง (ไม่เกิน 16 ตัวอักษร)"
+                  className={`w-full px-3 py-2 text-xs rounded-lg border focus:outline-teal-600 disabled:opacity-70 ${
+                    showError('unitName')
+                      ? 'border-rose-400 bg-rose-50/40'
+                      : 'border-slate-300 bg-slate-50 focus:bg-white'
+                  }`}
+                />
+              )}
               {showError('unitName') && (
                 <p className="text-[11px] text-rose-600 mt-1">{showError('unitName')}</p>
               )}
@@ -1321,16 +1558,25 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      รูปแบบใบสั่งจ้าง/สัญญา
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-[11px] font-medium text-slate-600">
+                        รูปแบบใบสั่งจ้าง/สัญญา
+                      </label>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700">
+                        <Lock className="w-3 h-3" />
+                        ล็อกตามเงื่อนไขระบบ
+                      </span>
+                    </div>
                     <input
                       type="text"
-                      disabled={isFormLockedForUser}
-                      value={formData.contractTypeText}
-                      onChange={(e) => updateField('contractTypeText', e.target.value)}
-                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-slate-50 focus:bg-white focus:outline-teal-600 disabled:opacity-70"
+                      readOnly
+                      disabled
+                      value={LOCKED_CONTRACT_TYPE_TEXT}
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 bg-slate-100 text-slate-800 font-semibold cursor-not-allowed"
                     />
+                    <p className="text-[10px] text-slate-500 mt-1">
+                      ล็อกไว้เป็น &ldquo;{LOCKED_CONTRACT_TYPE_TEXT}&rdquo; เท่านั้น
+                    </p>
                   </div>
                 </div>
               )}
@@ -1462,11 +1708,30 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
 
           {/* Section 4: ข้อมูลผู้รับผิดชอบ */}
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3.5">
-            <div className="flex items-center gap-2 pb-2 border-b border-slate-100">
-              <UserCheck className="w-4 h-4 text-teal-700 shrink-0" />
-              <h3 className="text-sm font-bold text-slate-900">
-                4. ข้อมูลผู้รับผิดชอบ (Account Manager)
-              </h3>
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 flex-wrap">
+              <div className="flex items-center gap-2">
+                <UserCheck className="w-4 h-4 text-teal-700 shrink-0" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  4. ข้อมูลผู้แทนขาย / ผู้รับผิดชอบ (AM)
+                </h3>
+              </div>
+              {!isFormLockedForUser && (defaultAmName || defaultAmPhone || defaultAmEmail) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFormData((prev) => ({
+                      ...prev,
+                      amName: defaultAmName || prev.amName,
+                      amPhone: defaultAmPhone || prev.amPhone,
+                      amEmail: defaultAmEmail || prev.amEmail,
+                    }));
+                    onNotify?.('ดึงข้อมูลผู้แทนขายจากบัญชีของคุณแล้ว');
+                  }}
+                  className="text-[11px] font-semibold text-teal-700 hover:text-teal-800 hover:underline cursor-pointer"
+                >
+                  ใช้ข้อมูลผู้แทนขายของฉัน
+                </button>
+              )}
             </div>
 
             <div>

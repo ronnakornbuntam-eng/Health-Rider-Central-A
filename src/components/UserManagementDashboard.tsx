@@ -117,7 +117,8 @@ export const UserManagementDashboard: React.FC<UserManagementDashboardProps> = (
       if (q) {
         const matchName = u.name.toLowerCase().includes(q);
         const matchEmail = u.email.toLowerCase().includes(q);
-        if (!matchName && !matchEmail) return false;
+        const matchUsername = (u.username || '').toLowerCase().includes(q);
+        if (!matchName && !matchEmail && !matchUsername) return false;
       }
       return true;
     });
@@ -444,6 +445,9 @@ export const UserManagementDashboard: React.FC<UserManagementDashboardProps> = (
                           <div className="text-[11px] text-slate-500 font-mono flex items-center gap-1 mt-0.5">
                             <Mail className="w-3 h-3 text-slate-400" />
                             <span>{u.email}</span>
+                            {u.username && (
+                              <span className="ml-1.5 font-mono font-semibold text-sky-700">· @{u.username}</span>
+                            )}
                           </div>
                         </td>
                         <td className="px-4 py-3">
@@ -540,7 +544,9 @@ export const UserManagementDashboard: React.FC<UserManagementDashboardProps> = (
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="font-bold text-sm text-slate-900 truncate">{u.name}</div>
-                        <div className="text-[11px] font-mono text-slate-500 truncate">{u.email}</div>
+                        <div className="text-[11px] font-mono text-slate-500 truncate">
+                          {u.username ? `@${u.username} · ` : ''}{u.email}
+                        </div>
                       </div>
                       <span
                         className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${

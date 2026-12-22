@@ -31,10 +31,12 @@ import {
   hasValidDocNumber,
   enrichHospitalAnalytics,
 } from '../data/contractsData';
+import { RbacUserProfile } from '../types/rbac';
 
 interface HospitalFormModalProps {
   hospital: HospitalContract | null; // null means adding a new hospital
   currentRole: RoleConfig;
+  userProfile?: RbacUserProfile | null;
   onClose: () => void;
   onSaveDirect: (savedHospital: HospitalContract, auditEntry: AuditLogEntry) => void;
   onSubmitPendingReview: (changeRequest: PendingChangeRequest) => void;
@@ -43,6 +45,7 @@ interface HospitalFormModalProps {
 export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
   hospital,
   currentRole,
+  userProfile,
   onClose,
   onSaveDirect,
   onSubmitPendingReview,
@@ -152,10 +155,14 @@ export const HospitalFormModal: React.FC<HospitalFormModalProps> = ({
   const [hospitalDirector, setHospitalDirector] = useState<string>(cleanVal(hospital?.hospitalDirector));
   const [hospitalCoordinator, setHospitalCoordinator] = useState<string>(cleanVal(hospital?.hospitalCoordinator));
   const [amName, setAmName] = useState<string>(
-    cleanVal(hospital?.amName) || currentRole.amName || 'ผู้ดูแลส่วนกลาง'
+    cleanVal(hospital?.amName) || cleanVal(userProfile?.name) || currentRole.amName || 'ผู้ดูแลส่วนกลาง'
   );
-  const [amPhone, setAmPhone] = useState<string>(cleanVal(hospital?.amPhone));
-  const [amEmail, setAmEmail] = useState<string>(cleanVal(hospital?.amEmail));
+  const [amPhone, setAmPhone] = useState<string>(
+    hospital ? cleanVal(hospital.amPhone) : cleanVal(userProfile?.phone)
+  );
+  const [amEmail, setAmEmail] = useState<string>(
+    hospital ? cleanVal(hospital.amEmail) : cleanVal(userProfile?.email)
+  );
 
   // Attached files (PDF or PNG only)
   const [attachedFiles, setAttachedFiles] = useState<AttachedFileItem[]>(

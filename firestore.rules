@@ -11,6 +11,13 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
+    function isValidUsername(username) {
+      return username is string &&
+        username.size() >= 4 &&
+        username.size() <= 30 &&
+        username.matches('^[a-z0-9._-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -151,13 +158,15 @@ service cloud.firestore {
     function isValidRbacUser(data, userId) {
       return data.keys().hasAll(['name', 'email', 'role', 'region', 'status', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'uid', 'name', 'displayName', 'email', 'role', 'region', 'status',
+          'uid', 'name', 'displayName', 'username', 'email', 'phone', 'role', 'region', 'status',
           'photoURL', 'regionScope', 'createdAt', 'updatedAt', 'lastLoginAt'
         ]) &&
         (!('uid' in data) || (data.uid is string && isValidId(data.uid) && data.uid == userId)) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120)) &&
+        (!('username' in data) || data.username == null || isValidUsername(data.username)) &&
         isValidEmail(data.email) &&
+        (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 30)) &&
         isValidRbacRole(data.role) &&
         isValidRbacRegion(data.region) &&
         isValidRbacStatus(data.status) &&
@@ -189,12 +198,13 @@ service cloud.firestore {
           'status', 'rejectionReason', 'createdAt', 'reviewedAt', 'reviewedBy'
         ]) &&
         data.keys().hasOnly([
-          'uid', 'name', 'email', 'phone', 'employeeId',
+          'uid', 'name', 'username', 'email', 'phone', 'employeeId',
           'requestedRegion', 'approvedRegion', 'role',
           'status', 'rejectionReason', 'createdAt', 'reviewedAt', 'reviewedBy'
         ]) &&
         data.uid is string && isValidId(data.uid) && data.uid == requestId &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        (!('username' in data) || data.username == null || isValidUsername(data.username)) &&
         isValidEmail(data.email) &&
         data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 30 &&
         data.employeeId is string && data.employeeId.size() <= 40 &&
@@ -456,14 +466,13 @@ service cloud.firestore {
           (
             isSuperAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'uid', 'name', 'displayName', 'role', 'region', 'status',
+              'uid', 'name', 'displayName', 'username', 'phone', 'role', 'region', 'status',
               'photoURL', 'regionScope', 'lastLoginAt', 'updatedAt'
             ])
           ) || (
             isOwner(userId) &&
             existing().status == 'active' &&
-            incoming().lastLoginAt == request.time &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['lastLoginAt', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'lastLoginAt', 'updatedAt'])
           )
         );
 
@@ -516,19 +525,73 @@ service cloud.firestore {
         incoming().reviewedBy == null &&
         incoming().createdAt == request.time;
 
-      // Strictly Super Admin only may approve, reject, change region, or assign role
-      allow update: if isValidId(requestId) &&
-        isSuperAdmin() &&
-        isValidRegistrationRequest(incoming(), requestId) &&
-        incoming().uid == existing().uid &&
-        incoming().email == existing().email &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().reviewedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'approvedRegion', 'role', 'status', 'rejectionReason', 'reviewedAt', 'reviewedBy'
-        ]);
+      // Super Admin may approve/reject/change region/assign role.
+      // Applicant with NO users/{uid} profile yet may resubmit their own request strictly as pending.
+      allow update: if isValidId(requestId) && isSignedIn() && (
+        (
+          isSuperAdmin() &&
+          isValidRegistrationRequest(incoming(), requestId) &&
+          incoming().uid == existing().uid &&
+          incoming().email == existing().email &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().reviewedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'approvedRegion', 'role', 'status', 'rejectionReason', 'reviewedAt', 'reviewedBy'
+          ])
+        ) || (
+          requestId == request.auth.uid &&
+          !exists(userDocPath()) &&
+          isValidRegistrationRequest(incoming(), requestId) &&
+          incoming().uid == request.auth.uid &&
+          incoming().email.lower() == request.auth.token.email.lower() &&
+          incoming().status == 'pending' &&
+          incoming().approvedRegion == null &&
+          incoming().role == null &&
+          incoming().rejectionReason == null &&
+          incoming().reviewedAt == null &&
+          incoming().reviewedBy == null &&
+          incoming().createdAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'username', 'phone', 'employeeId', 'requestedRegion',
+            'approvedRegion', 'role', 'status', 'rejectionReason',
+            'createdAt', 'reviewedAt', 'reviewedBy'
+          ])
+        )
+      );
 
       allow delete: if false;
+    }
+
+    // =========================================================================
+    // USERNAMES (Atomic Uniqueness Lock — Zero PII Stored)
+    // =========================================================================
+    match /usernames/{username} {
+      // Signed-in check lets applicant verify availability during signup without exposing PII
+      allow get: if isValidUsername(username) && isSignedIn();
+      allow list: if false;
+
+      allow create: if isValidUsername(username) &&
+        isSignedIn() &&
+        !exists(/databases/$(database)/documents/usernames/$(username)) &&
+        incoming().keys().hasAll(['uid', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'createdAt', 'updatedAt']) &&
+        incoming().uid is string && isValidId(incoming().uid) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidUsername(username) &&
+        isSignedIn() &&
+        existing().uid == request.auth.uid &&
+        incoming().keys().hasAll(['uid', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'createdAt', 'updatedAt']) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isValidUsername(username) &&
+        isSignedIn() &&
+        (existing().uid == request.auth.uid || isSuperAdmin());
     }
 
     // =========================================================================

@@ -47,6 +47,9 @@ import {
   type AuthRegistrationGateState,
   type ThaiRegionName,
   ALL_THAI_REGIONS,
+  USERNAME_REGEX,
+  normalizeUsername,
+  validateUsernameThai,
   isBootstrappedSuperAdminEmail,
   thaiRegionToRbacRegion,
   getThaiRegionsForRbac,
@@ -286,11 +289,16 @@ function parseUserProfileDoc(uid: string, data: DocumentData): RbacUserProfile {
 
   const name = String(data.name || data.displayName || String(data.email || '').split('@')[0] || 'ผู้ใช้งาน').trim();
 
+  const rawUsername = typeof data.username === 'string' ? normalizeUsername(data.username) : '';
+  const rawPhone = typeof data.phone === 'string' ? data.phone.trim() : '';
+
   return {
     uid,
     name,
+    ...(rawUsername ? { username: rawUsername } : {}),
     displayName: typeof data.displayName === 'string' ? data.displayName : name,
     email: normalizeEmail(String(data.email || '')),
+    ...(rawPhone ? { phone: rawPhone } : {}),
     role: validRole,
     region: validRegion,
     status: validStatus,
@@ -408,10 +416,13 @@ function parseRegistrationRequestDoc(
   const status: RegistrationRequestStatus =
     rawStatus === 'approved' || rawStatus === 'rejected' ? rawStatus : 'pending';
 
+  const rawUsername = typeof data.username === 'string' ? normalizeUsername(data.username) : '';
+
   return {
     id,
     uid: String(data.uid || id),
     name: String(data.name || '').trim(),
+    ...(rawUsername ? { username: rawUsername } : {}),
     email: normalizeEmail(String(data.email || '')),
     phone: String(data.phone || '').trim(),
     employeeId: String(data.employeeId || '').trim(),
@@ -588,8 +599,44 @@ async function resolveAndValidateRbacProfile(
     }
   }
 
+  // Backfill sales rep phone from registration request if existing user profile lacks one
+  if (!profile.phone) {
+    try {
+      const regSnap = await getDoc(doc(db, 'registration_requests', fbUser.uid));
+      const regPhone =
+        regSnap.exists() && typeof regSnap.data()?.phone === 'string'
+          ? String(regSnap.data()?.phone).trim()
+          : '';
+      if (regPhone) {
+        profile.phone = regPhone;
+      }
+    } catch {
+      // Ignore if no registration doc exists (e.g., bootstrapped admin)
+    }
+  }
+
   cachedRbacProfile = profile;
   return { profile };
+}
+
+export async function updateMySalesRepPhone(uid: string, rawPhone: string): Promise<string> {
+  const phone = rawPhone.trim().slice(0, 30);
+  if (phone.length < 6) {
+    throw new Error('กรุณากรอกเบอร์โทรศัพท์ผู้แทนขายให้ถูกต้อง (อย่างน้อย 6 หลัก)');
+  }
+  const userRef = doc(db, 'users', uid);
+  try {
+    await updateDoc(userRef, {
+      phone,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+  }
+  if (cachedRbacProfile && cachedRbacProfile.uid === uid) {
+    cachedRbacProfile = { ...cachedRbacProfile, phone };
+  }
+  return phone;
 }
 
 export async function signInWithEmailPassword(
@@ -655,6 +702,7 @@ export async function signInWithGoogleAccount(): Promise<AuthResolveResult> {
 
 export async function registerFirstTimeAccount(params: {
   name: string;
+  username: string;
   email: string;
   phone: string;
   employeeId?: string;
@@ -662,11 +710,14 @@ export async function registerFirstTimeAccount(params: {
   password: string;
 }): Promise<AuthRegistrationGateState> {
   const name = params.name.trim().slice(0, 120);
+  const username = normalizeUsername(params.username);
   const email = normalizeEmail(params.email);
   const phone = params.phone.trim().slice(0, 30);
   const employeeId = (params.employeeId || '').trim().slice(0, 40);
 
   if (!name) throw new Error('กรุณากรอกชื่อ-นามสกุล');
+  const usernameError = validateUsernameThai(username);
+  if (usernameError) throw new Error(usernameError);
   if (!isValidEmailFormat(email) || !email.endsWith('@gmail.com')) {
     throw new Error('กรุณาใช้อีเมล @gmail.com ในการสมัครใช้งานเท่านั้น');
   }
@@ -679,8 +730,9 @@ export async function registerFirstTimeAccount(params: {
   }
 
   let credential;
+  let isResubmission = false;
+  await authPersistenceReady;
   try {
-    await authPersistenceReady;
     credential = await createUserWithEmailAndPassword(auth, email, params.password);
   } catch (err) {
     const code =
@@ -688,43 +740,139 @@ export async function registerFirstTimeAccount(params: {
         ? String((err as { code?: string }).code || '')
         : '';
     if (code === 'auth/email-already-in-use') {
-      throw new Error('อีเมลนี้มีบัญชีอยู่แล้ว กรุณาเข้าสู่ระบบเพื่อตรวจสอบสถานะหรือกด "ลืมรหัสผ่าน"');
+      // Allow previously requested emails (pending/rejected/unapproved) to resubmit anytime
+      try {
+        credential = await signInWithEmailAndPassword(auth, email, params.password);
+        isResubmission = true;
+      } catch (signInErr) {
+        const signInCode =
+          typeof signInErr === 'object' && signInErr !== null && 'code' in signInErr
+            ? String((signInErr as { code?: string }).code || '')
+            : '';
+        if (
+          signInCode === 'auth/invalid-credential' ||
+          signInCode === 'auth/wrong-password' ||
+          signInCode === 'auth/invalid-login-credentials'
+        ) {
+          throw new Error(
+            'อีเมลนี้เคยสมัครไว้แล้วแต่รหัสผ่านไม่ตรงกับที่เคยตั้งไว้ กรุณากรอกรหัสผ่านเดิมเพื่อสมัครใหม่ หรือกด "ลืมรหัสผ่าน" เพื่อตั้งรหัสผ่านใหม่'
+          );
+        }
+        throw new Error(formatAuthErrorThai(signInErr));
+      }
+    } else {
+      throw new Error(formatAuthErrorThai(err));
     }
-    throw new Error(formatAuthErrorThai(err));
   }
 
   const newUid = credential.user.uid;
   registrationInProgressUid = newUid;
 
   try {
-    try {
-      await sendEmailVerification(credential.user);
-    } catch (verifyErr) {
-      console.warn('Could not send email verification:', verifyErr);
+    // Prevent already-approved or suspended users from resetting their account to pending
+    if (isResubmission) {
+      const existingUserSnap = await getDoc(doc(db, 'users', newUid));
+      if (existingUserSnap.exists()) {
+        const existingStatus = String(existingUserSnap.data()?.status || 'active');
+        await signOut(auth).catch(() => {});
+        cachedRbacProfile = null;
+        if (existingStatus === 'active') {
+          throw new Error(
+            'บัญชีอีเมลนี้ได้รับการอนุมัติแล้ว สามารถเข้าสู่ระบบได้ที่แท็บ "เข้าสู่ระบบ (Login)"'
+          );
+        }
+        throw new Error(
+          'บัญชีผู้ใช้งานนี้ถูกระงับการใช้งาน (Suspended) กรุณาติดต่อผู้ดูแลระบบส่วนกลาง'
+        );
+      }
     }
 
     const reqRef = doc(db, 'registration_requests', newUid);
+    const existingReqSnap = isResubmission ? await getDoc(reqRef).catch(() => null) : null;
+    const oldUsername =
+      existingReqSnap && existingReqSnap.exists() && typeof existingReqSnap.data()?.username === 'string'
+        ? normalizeUsername(existingReqSnap.data()?.username)
+        : '';
+
+    // Atomic username uniqueness reservation (no PII stored in /usernames/{username})
+    const newUsernameRef = doc(db, 'usernames', username);
+    const existingUsernameSnap = await getDoc(newUsernameRef);
+    if (existingUsernameSnap.exists() && existingUsernameSnap.data()?.uid !== newUid) {
+      await signOut(auth).catch(() => {});
+      cachedRbacProfile = null;
+      throw new Error(`Username "@${username}" ถูกใช้งานแล้ว กรุณาเลือก Username อื่น`);
+    }
+
+    const batch = writeBatch(db);
+    if (!existingUsernameSnap.exists()) {
+      batch.set(newUsernameRef, {
+        uid: newUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.update(newUsernameRef, {
+        uid: newUid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (oldUsername && oldUsername !== username) {
+      batch.delete(doc(db, 'usernames', oldUsername));
+    }
+
     // NEVER store passwords in Firestore! Role and approval fields are strictly null.
-    await setDoc(reqRef, {
-      uid: newUid,
+    const requestPayload = {
       name,
-      email,
+      username,
       phone,
       employeeId,
       requestedRegion: params.requestedRegion,
       approvedRegion: null,
       role: null,
-      status: 'pending',
+      status: 'pending' as RegistrationRequestStatus,
       rejectionReason: null,
       createdAt: serverTimestamp(),
       reviewedAt: null,
       reviewedBy: null,
-    });
+    };
+
+    if (existingReqSnap && existingReqSnap.exists()) {
+      batch.update(reqRef, requestPayload);
+    } else {
+      batch.set(reqRef, {
+        uid: newUid,
+        email,
+        ...requestPayload,
+      });
+    }
+
+    try {
+      await batch.commit();
+    } catch (commitErr) {
+      // Check if a concurrent signup just claimed the same username
+      const recheckSnap = await getDoc(newUsernameRef).catch(() => null);
+      if (recheckSnap && recheckSnap.exists() && recheckSnap.data()?.uid !== newUid) {
+        await signOut(auth).catch(() => {});
+        cachedRbacProfile = null;
+        throw new Error(`Username "@${username}" ถูกใช้งานแล้ว กรุณาเลือก Username อื่น`);
+      }
+      throw commitErr;
+    }
+
+    if (!credential.user.emailVerified) {
+      try {
+        await sendEmailVerification(credential.user);
+      } catch (verifyErr) {
+        console.warn('Could not send email verification:', verifyErr);
+      }
+    }
 
     const createdRecord: RegistrationRequestRecord = {
       id: newUid,
       uid: newUid,
       name,
+      username,
       email,
       phone,
       employeeId,
@@ -746,6 +894,13 @@ export async function registerFirstTimeAccount(params: {
       request: createdRecord,
     };
   } catch (err) {
+    if (err instanceof Error && (
+      err.message.includes('Username') ||
+      err.message.includes('ได้รับการอนุมัติแล้ว') ||
+      err.message.includes('ระงับการใช้งาน')
+    )) {
+      throw err;
+    }
     await signOut(auth).catch(() => {});
     cachedRbacProfile = null;
     handleFirestoreError(err, OperationType.CREATE, `registration_requests/${newUid}`);
@@ -863,6 +1018,8 @@ export async function approveRegistrationRequest(params: {
   requestId: string;
   uid: string;
   name: string;
+  username?: string;
+  phone?: string;
   email: string;
   approvedRegion: RbacRegion;
   role: RbacRole;
@@ -870,6 +1027,10 @@ export async function approveRegistrationRequest(params: {
   if (!cachedRbacProfile || cachedRbacProfile.role !== 'super_admin') {
     throw new Error('เฉพาะ Super Admin ส่วนกลางเท่านั้นที่อนุมัติคำขอสมัครใช้งานได้');
   }
+
+  const normalizedUsername = params.username ? normalizeUsername(params.username) : '';
+  const validUsername = normalizedUsername && USERNAME_REGEX.test(normalizedUsername) ? normalizedUsername : '';
+  const cleanPhone = (params.phone || '').trim().slice(0, 30);
 
   const reqRef = doc(db, 'registration_requests', params.requestId);
   const userRef = doc(db, 'users', params.uid);
@@ -889,6 +1050,8 @@ export async function approveRegistrationRequest(params: {
     batch.update(userRef, {
       name: params.name.trim().slice(0, 120),
       displayName: params.name.trim().slice(0, 120),
+      ...(validUsername ? { username: validUsername } : {}),
+      ...(cleanPhone ? { phone: cleanPhone } : {}),
       role: params.role,
       region: params.approvedRegion,
       status: 'active',
@@ -900,6 +1063,8 @@ export async function approveRegistrationRequest(params: {
       uid: params.uid,
       name: params.name.trim().slice(0, 120),
       displayName: params.name.trim().slice(0, 120),
+      ...(validUsername ? { username: validUsername } : {}),
+      ...(cleanPhone ? { phone: cleanPhone } : {}),
       email: normalizeEmail(params.email),
       role: params.role,
       region: params.approvedRegion,

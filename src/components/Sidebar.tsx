@@ -65,24 +65,19 @@ interface SidebarProps {
   registrationPendingCount?: number;
 }
 
+type NavGroup = 'overview' | 'docs_finance' | 'reports' | 'system';
+
 interface NavItem {
   id: ViewType;
   label: string;
   icon: React.ElementType;
   badge?: string | number;
-  group: 'core' | 'more';
+  badgeTone?: 'amber' | 'neutral';
+  group: NavGroup;
 }
 
-const SECONDARY_VIEWS: ViewType[] = [
-  'analytics',
-  'pillars',
-  'tasks',
-  'legal',
-  'audit',
-  'users',
-  'registrations',
-  'auth',
-];
+const REPORT_VIEWS: ViewType[] = ['pillars', 'tasks', 'legal', 'audit'];
+const SYSTEM_VIEWS: ViewType[] = ['registrations', 'users', 'auth'];
 
 export const Sidebar: React.FC<SidebarProps> = ({
   currentView,
@@ -105,58 +100,92 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const unifiedPendingTotal = centralInboxCount ?? pendingCount;
   const isSuperAdmin = userProfile?.role === 'super_admin' || currentRole.isCentralAdmin;
-  const [showMoreMenu, setShowMoreMenu] = useState<boolean>(() =>
-    SECONDARY_VIEWS.includes(currentView)
+  const [showReportsMenu, setShowReportsMenu] = useState<boolean>(() =>
+    REPORT_VIEWS.includes(currentView)
+  );
+  const [showSystemMenu, setShowSystemMenu] = useState<boolean>(() =>
+    SYSTEM_VIEWS.includes(currentView) || registrationPendingCount > 0
   );
 
   const navItems: NavItem[] = [
+    // 1. ภาพรวมและข้อมูลหลัก
     {
       id: 'command',
       label: 'Dashboard (ภาพรวม)',
       icon: Activity,
-      group: 'core',
+      group: 'overview',
     },
     {
       id: 'central_inbox',
       label: isSuperAdmin ? 'งานรอส่วนกลาง' : 'ติดตามคำขอของฉัน',
       icon: Inbox,
       badge: unifiedPendingTotal > 0 ? unifiedPendingTotal : undefined,
-      group: 'core',
+      badgeTone: 'amber',
+      group: 'overview',
     },
     {
       id: 'directory',
       label: 'จัดการโรงพยาบาล',
       icon: Search,
       badge: totalHospitalsCount.toLocaleString(),
-      group: 'core',
+      badgeTone: 'neutral',
+      group: 'overview',
     },
     {
       id: 'analytics',
       label: 'จัดการสัญญา & PO',
       icon: BarChart3,
-      group: 'core',
+      group: 'overview',
+    },
+    // 2. เอกสารและการเงิน
+    {
+      id: 'quotation',
+      label: 'ใบเสนอราคา (PDF)',
+      icon: FileText,
+      badge: quotationPendingCount > 0 ? quotationPendingCount : undefined,
+      badgeTone: 'amber',
+      group: 'docs_finance',
     },
     {
       id: 'doc_requests',
       label: 'ขอเอกสาร · BG · อากร',
       icon: Mail,
       badge: docRequestsPendingCount > 0 ? docRequestsPendingCount : undefined,
-      group: 'core',
-    },
-    {
-      id: 'quotation',
-      label: 'ใบเสนอราคา (PDF)',
-      icon: FileText,
-      badge: quotationPendingCount > 0 ? quotationPendingCount : undefined,
-      group: 'core',
+      badgeTone: 'amber',
+      group: 'docs_finance',
     },
     {
       id: 'finance',
       label: 'การเงิน & วางบิล',
       icon: Wallet,
-      group: 'core',
+      group: 'docs_finance',
     },
-    // Admin & Reports Group
+    // 3. รายงานและติดตามงาน
+    {
+      id: 'pillars',
+      label: 'รายงานสรุป 5 แกน',
+      icon: Layers,
+      group: 'reports',
+    },
+    {
+      id: 'tasks',
+      label: 'ติดตามงาน AM',
+      icon: FileSpreadsheet,
+      group: 'reports',
+    },
+    {
+      id: 'legal',
+      label: 'นิติการ & อากร',
+      icon: Scale,
+      group: 'reports',
+    },
+    {
+      id: 'audit',
+      label: 'Activity Logs',
+      icon: History,
+      group: 'reports',
+    },
+    // 4. ระบบและผู้ใช้งาน
     ...(isSuperAdmin
       ? [
           {
@@ -164,45 +193,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
             label: 'อนุมัติสมัครใช้งาน',
             icon: UserCheck,
             badge: registrationPendingCount > 0 ? registrationPendingCount : undefined,
-            group: 'more' as const,
+            badgeTone: 'amber' as const,
+            group: 'system' as const,
           },
           {
             id: 'users' as ViewType,
             label: 'จัดการผู้ใช้งาน (RBAC)',
             icon: Users,
-            group: 'more' as const,
+            group: 'system' as const,
           },
         ]
       : []),
     {
-      id: 'audit',
-      label: 'Activity Logs',
-      icon: History,
-      group: 'more',
-    },
-    {
-      id: 'pillars',
-      label: 'รายงานสรุป 5 แกน',
-      icon: Layers,
-      group: 'more',
-    },
-    {
-      id: 'tasks',
-      label: 'ติดตามงาน AM',
-      icon: FileSpreadsheet,
-      group: 'more',
-    },
-    {
-      id: 'legal',
-      label: 'นิติการ & อากร',
-      icon: Scale,
-      group: 'more',
-    },
-    {
       id: 'auth',
-      label: 'ตั้งค่าบัญชี',
+      label: 'ตั้งค่าบัญชีของฉัน',
       icon: Settings,
-      group: 'more',
+      group: 'system',
     },
   ];
 
@@ -211,6 +217,65 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (isMobileOpen) {
       setIsMobileOpen(false);
     }
+  };
+
+  const renderNavButton = (item: NavItem, compact = false) => {
+    const isActive = currentView === item.id;
+    const Icon = item.icon;
+    return (
+      <button
+        key={item.id}
+        onClick={() => handleNavClick(item.id)}
+        className={`w-full text-left rounded-xl transition-all duration-150 flex items-center cursor-pointer ${
+          isCollapsed
+            ? 'justify-center p-2.5'
+            : compact
+            ? 'px-3 py-2 gap-2.5'
+            : 'px-3 py-2.5 gap-2.5'
+        } ${
+          isActive
+            ? 'bg-teal-700 text-white font-semibold'
+            : compact
+            ? 'text-slate-600 hover:text-slate-900 hover:bg-slate-50 font-medium'
+            : 'text-slate-700 hover:text-slate-900 hover:bg-slate-50 font-medium'
+        }`}
+        title={item.label}
+      >
+        <Icon
+          className={`w-4 h-4 shrink-0 ${
+            isActive ? 'text-white' : 'text-slate-400'
+          }`}
+        />
+        {!isCollapsed && (
+          <div className="min-w-0 flex-1 flex items-center justify-between gap-2">
+            <span
+              className={`text-xs truncate ${
+                isActive
+                  ? 'font-bold text-white'
+                  : compact
+                  ? 'font-medium text-slate-700'
+                  : 'font-semibold text-slate-800'
+              }`}
+            >
+              {item.label}
+            </span>
+            {item.badge !== undefined && (
+              <span
+                className={`text-[11px] font-bold px-1.5 py-0.5 rounded shrink-0 tabular-nums ${
+                  isActive
+                    ? 'bg-white/20 text-white'
+                    : item.badgeTone === 'amber'
+                    ? 'bg-amber-100 text-amber-900'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {item.badge}
+              </span>
+            )}
+          </div>
+        )}
+      </button>
+    );
   };
 
   return (
@@ -302,77 +367,62 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
 
-        {/* 3. Simplified Core Menu (6 Clear Items + Collapsible Secondary Reports) */}
+        {/* 3. Categorized Navigation Menu */}
         <div className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-3 space-y-4">
+          {/* Group 1: ภาพรวมและข้อมูลหลัก */}
           <div className="space-y-1">
             {!isCollapsed && (
-              <p className="px-2 text-[11px] font-semibold text-slate-400 mb-1.5">
-                เมนูหลัก
+              <p className="px-2 text-[11px] font-bold text-slate-400 mb-1.5">
+                ภาพรวมและข้อมูลหลัก
               </p>
             )}
             {navItems
-              .filter((i) => i.group === 'core')
-              .map((item) => {
-                const isActive = currentView === item.id;
-                const Icon = item.icon;
-
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => handleNavClick(item.id)}
-                    className={`w-full text-left rounded-xl transition-all duration-150 flex items-center cursor-pointer ${
-                      isCollapsed ? 'justify-center p-2.5' : 'px-3 py-2.5 gap-2.5'
-                    } ${
-                      isActive
-                        ? 'bg-teal-700 text-white font-semibold'
-                        : 'text-slate-700 hover:text-slate-900 hover:bg-slate-50 font-medium'
-                    }`}
-                    title={item.label}
-                  >
-                    <Icon
-                      className={`w-4 h-4 shrink-0 ${
-                        isActive ? 'text-white' : 'text-slate-400'
-                      }`}
-                    />
-                    {!isCollapsed && (
-                      <div className="min-w-0 flex-1 flex items-center justify-between gap-2">
-                        <span
-                          className={`text-xs truncate ${
-                            isActive ? 'font-bold text-white' : 'font-semibold text-slate-800'
-                          }`}
-                        >
-                          {item.label}
-                        </span>
-                        {item.badge !== undefined && (
-                          <span
-                            className={`text-[11px] font-bold px-1.5 py-0.5 rounded shrink-0 tabular-nums ${
-                              isActive
-                                ? 'bg-white/20 text-white'
-                                : item.id === 'central_inbox'
-                                ? 'bg-amber-100 text-amber-900'
-                                : 'bg-slate-100 text-slate-600'
-                            }`}
-                          >
-                            {item.badge}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </button>
-                );
-              })}
+              .filter((i) => i.group === 'overview')
+              .map((item) => renderNavButton(item))}
           </div>
 
-          {/* Collapsible Secondary Reports & Tools */}
-          <div className="pt-2 border-t border-slate-100">
+          {/* Group 2: เอกสารและการเงิน */}
+          <div className="pt-2.5 border-t border-slate-100 space-y-1">
+            {!isCollapsed && (
+              <p className="px-2 text-[11px] font-bold text-slate-400 mb-1.5">
+                เอกสารและการเงิน
+              </p>
+            )}
+            {navItems
+              .filter((i) => i.group === 'docs_finance')
+              .map((item) => renderNavButton(item))}
+
+            {onOpenGoogleSheetsSync && (
+              <button
+                onClick={() => {
+                  onOpenGoogleSheetsSync();
+                  if (isMobileOpen) setIsMobileOpen(false);
+                }}
+                className={`w-full text-left rounded-xl transition-all duration-150 flex items-center cursor-pointer ${
+                  isCollapsed ? 'justify-center p-2.5' : 'px-3 py-2 gap-2.5'
+                } text-emerald-800 hover:bg-emerald-50 font-medium`}
+                title="ซิงค์ Google Sheet วางบิล"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-emerald-700 shrink-0" />
+                {!isCollapsed && (
+                  <span className="text-xs font-semibold truncate">
+                    ซิงค์ Google Sheet
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
+
+          {/* Group 3: รายงานและติดตามงาน (Collapsible) */}
+          <div className="pt-2.5 border-t border-slate-100">
             {!isCollapsed ? (
               <button
                 type="button"
-                onClick={() => setShowMoreMenu(!showMoreMenu)}
-                className="w-full px-2 py-1.5 flex items-center justify-between text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                onClick={() => setShowReportsMenu(!showReportsMenu)}
+                className="w-full px-2 py-1 flex items-center justify-between text-[11px] font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
               >
-                <span>รายงานเพิ่มเติมและตั้งค่า</span>
-                {showMoreMenu ? (
+                <span>รายงานและติดตามงาน</span>
+                {showReportsMenu ? (
                   <ChevronUp className="w-3.5 h-3.5" />
                 ) : (
                   <ChevronDown className="w-3.5 h-3.5" />
@@ -380,79 +430,44 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
             ) : null}
 
-            {(showMoreMenu || isCollapsed) && (
+            {(showReportsMenu || isCollapsed) && (
               <div className="space-y-1 mt-1">
                 {navItems
-                  .filter((i) => i.group === 'more')
-                  .map((item) => {
-                    const isActive = currentView === item.id;
-                    const Icon = item.icon;
+                  .filter((i) => i.group === 'reports')
+                  .map((item) => renderNavButton(item, true))}
+              </div>
+            )}
+          </div>
 
-                    return (
-                      <button
-                        key={item.id}
-                        onClick={() => handleNavClick(item.id)}
-                        className={`w-full text-left rounded-xl transition-all duration-150 flex items-center cursor-pointer ${
-                          isCollapsed ? 'justify-center p-2.5' : 'px-3 py-2 gap-2.5'
-                        } ${
-                          isActive
-                            ? 'bg-teal-700 text-white font-semibold'
-                            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50 font-medium'
-                        }`}
-                        title={item.label}
-                      >
-                        <Icon
-                          className={`w-4 h-4 shrink-0 ${
-                            isActive ? 'text-white' : 'text-slate-400'
-                          }`}
-                        />
-                        {!isCollapsed && (
-                          <div className="min-w-0 flex-1 flex items-center justify-between gap-2">
-                            <span
-                              className={`text-xs truncate ${
-                                isActive ? 'font-bold text-white' : 'font-medium text-slate-700'
-                              }`}
-                            >
-                              {item.label}
-                            </span>
-                            {item.badge !== undefined && (
-                              <span
-                                className={`text-[11px] font-bold px-1.5 py-0.5 rounded shrink-0 tabular-nums ${
-                                  isActive
-                                    ? 'bg-white/20 text-white'
-                                    : item.id === 'registrations'
-                                    ? 'bg-amber-100 text-amber-900'
-                                    : 'bg-slate-100 text-slate-600'
-                                }`}
-                              >
-                                {item.badge}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </button>
-                    );
-                  })}
-
-                {onOpenGoogleSheetsSync && (
-                  <button
-                    onClick={() => {
-                      onOpenGoogleSheetsSync();
-                      if (isMobileOpen) setIsMobileOpen(false);
-                    }}
-                    className={`w-full text-left rounded-xl transition-all duration-150 flex items-center mt-1 cursor-pointer ${
-                      isCollapsed ? 'justify-center p-2.5' : 'px-3 py-2 gap-2.5'
-                    } text-emerald-800 hover:bg-emerald-50 font-medium`}
-                    title="ซิงค์ Google Sheet วางบิล"
-                  >
-                    <FileSpreadsheet className="w-4 h-4 text-emerald-700 shrink-0" />
-                    {!isCollapsed && (
-                      <span className="text-xs font-semibold truncate">
-                        ซิงค์ Google Sheet
-                      </span>
-                    )}
-                  </button>
+          {/* Group 4: ระบบและผู้ใช้งาน (Collapsible) */}
+          <div className="pt-2.5 border-t border-slate-100">
+            {!isCollapsed ? (
+              <button
+                type="button"
+                onClick={() => setShowSystemMenu(!showSystemMenu)}
+                className="w-full px-2 py-1 flex items-center justify-between text-[11px] font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5">
+                  <span>ระบบและผู้ใช้งาน</span>
+                  {!showSystemMenu && isSuperAdmin && registrationPendingCount > 0 && (
+                    <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 tabular-nums">
+                      {registrationPendingCount}
+                    </span>
+                  )}
+                </span>
+                {showSystemMenu ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
                 )}
+              </button>
+            ) : null}
+
+            {(showSystemMenu || isCollapsed) && (
+              <div className="space-y-1 mt-1">
+                {navItems
+                  .filter((i) => i.group === 'system')
+                  .map((item) => renderNavButton(item, true))}
               </div>
             )}
           </div>

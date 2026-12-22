@@ -17,7 +17,9 @@ export type ThaiRegionName =
 export interface RbacUserProfile {
   uid: string;
   name: string;
+  username?: string;
   email: string;
+  phone?: string;
   role: RbacRole;
   region: RbacRegion;
   status: RbacUserStatus;
@@ -47,6 +49,7 @@ export interface RegistrationRequestRecord {
   id: string;
   uid: string;
   name: string;
+  username?: string;
   email: string;
   phone: string;
   employeeId: string;
@@ -66,6 +69,24 @@ export interface AuthRegistrationGateState {
   emailVerified: boolean;
   request?: RegistrationRequestRecord | null;
   message?: string;
+}
+
+export const USERNAME_REGEX = /^[a-z0-9._-]{4,30}$/;
+
+export function normalizeUsername(raw: string): string {
+  return String(raw || '').trim().toLowerCase().replace(/^@+/, '');
+}
+
+export function validateUsernameThai(raw: string): string | null {
+  const norm = normalizeUsername(raw);
+  if (!norm) return 'กรุณากำหนด Username';
+  if (norm.length < 4 || norm.length > 30) {
+    return 'Username ต้องมีความยาว 4–30 ตัวอักษร';
+  }
+  if (!USERNAME_REGEX.test(norm)) {
+    return 'Username ใช้ได้เฉพาะตัวอักษรภาษาอังกฤษพิมพ์เล็ก (a-z), ตัวเลข (0-9), จุด (.), ขีดล่าง (_) และขีดกลาง (-)';
+  }
+  return null;
 }
 
 export const REGISTRATION_STATUS_LABELS: Record<
