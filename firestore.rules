@@ -65,26 +65,53 @@ service cloud.firestore {
     }
 
     function isApprovedStatus(status) {
-      return status is string && status in ['active', 'approved'];
+      return status is string && status.trim().lower() in ['active', 'approved'];
+    }
+
+    function normalizeRegionCode(raw) {
+      return raw is string ? (
+        raw.trim().lower() in ['central', 'ภาคกลาง', 'ภาคตะวันออก', 'ภาคตะวันตก', 'ส่วนกลาง'] ? 'central' :
+        raw.trim().lower() in ['north', 'northern', 'ภาคเหนือ'] ? 'north' :
+        raw.trim().lower() in ['isan', 'northeast', 'northeastern', 'ภาคตะวันออกเฉียงเหนือ', 'ภาคอีสาน'] ? 'isan' :
+        raw.trim().lower() in ['south', 'southern', 'ภาคใต้'] ? 'south' : ''
+      ) : '';
+    }
+
+    function myStatus() {
+      return (hasUserProfile() && 'status' in myProfile() && myProfile().status is string)
+        ? myProfile().status.trim().lower()
+        : '';
+    }
+
+    function myRole() {
+      return (hasUserProfile() && 'role' in myProfile() && myProfile().role is string)
+        ? myProfile().role.trim().lower()
+        : '';
+    }
+
+    function myRegionCode() {
+      return (hasUserProfile() && 'region' in myProfile() && myProfile().region is string && normalizeRegionCode(myProfile().region) != '')
+        ? normalizeRegionCode(myProfile().region)
+        : (hasUserProfile() && 'regionScope' in myProfile() && myProfile().regionScope is string
+            ? normalizeRegionCode(myProfile().regionScope)
+            : '');
     }
 
     function isActiveRbacUser() {
-      return isBootstrappedSuperAdmin() || (hasUserProfile() && isApprovedStatus(myProfile().status));
+      return isBootstrappedSuperAdmin() || (hasUserProfile() && isApprovedStatus(myStatus()));
     }
 
     function isSuperAdmin() {
       return isBootstrappedSuperAdmin() || (
-        hasUserProfile() &&
-        isApprovedStatus(myProfile().status) &&
-        myProfile().role == 'super_admin'
+        isActiveRbacUser() &&
+        myRole() == 'super_admin'
       );
     }
 
     function isCentralAdmin() {
       return isSuperAdmin() || (
-        hasUserProfile() &&
-        isApprovedStatus(myProfile().status) &&
-        myProfile().role == 'central_admin'
+        isActiveRbacUser() &&
+        myRole() == 'central_admin'
       );
     }
 
@@ -93,15 +120,13 @@ service cloud.firestore {
     }
 
     function isRegionalAdmin() {
-      return hasUserProfile() &&
-        isApprovedStatus(myProfile().status) &&
-        myProfile().role == 'regional_admin';
+      return isActiveRbacUser() &&
+        myRole() == 'regional_admin';
     }
 
     function isRegionalUser() {
-      return hasUserProfile() &&
-        isApprovedStatus(myProfile().status) &&
-        myProfile().role == 'regional_user';
+      return isActiveRbacUser() &&
+        myRole() == 'regional_user';
     }
 
     function canWriteRegionData() {
@@ -149,21 +174,20 @@ service cloud.firestore {
 
     function matchesMyThaiRegion(thaiRegion) {
       return isCentralAdmin() || (
-        hasUserProfile() &&
-        isApprovedStatus(myProfile().status) && (
-          (myProfile().region == 'central' && thaiRegion in ['ภาคกลาง', 'ภาคตะวันออก', 'ภาคตะวันตก']) ||
-          (myProfile().region == 'north' && thaiRegion == 'ภาคเหนือ') ||
-          (myProfile().region == 'isan' && thaiRegion == 'ภาคตะวันออกเฉียงเหนือ') ||
-          (myProfile().region == 'south' && thaiRegion == 'ภาคใต้')
+        isActiveRbacUser() && (
+          (myRegionCode() == 'central' && thaiRegion in ['ภาคกลาง', 'ภาคตะวันออก', 'ภาคตะวันตก']) ||
+          (myRegionCode() == 'north' && thaiRegion == 'ภาคเหนือ') ||
+          (myRegionCode() == 'isan' && thaiRegion == 'ภาคตะวันออกเฉียงเหนือ') ||
+          (myRegionCode() == 'south' && thaiRegion == 'ภาคใต้')
         )
       );
     }
 
     function matchesMyRbacRegion(rbacRegion) {
       return isCentralAdmin() || (
-        hasUserProfile() &&
-        isApprovedStatus(myProfile().status) &&
-        myProfile().region == rbacRegion
+        isActiveRbacUser() &&
+        myRegionCode() != '' &&
+        myRegionCode() == normalizeRegionCode(rbacRegion)
       );
     }
 
@@ -542,7 +566,7 @@ service cloud.firestore {
         isActiveRbacUser() &&
         isValidActivityLog(incoming()) &&
         incoming().timestamp == request.time && (
-          isCentralAdmin() || incoming().region == myProfile().region
+          isCentralAdmin() || matchesMyRbacRegion(incoming().region)
         );
 
       allow update, delete: if false;

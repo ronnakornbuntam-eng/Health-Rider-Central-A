@@ -268,8 +268,25 @@ function mapRegionScopeFromRbac(role: RbacRole, region: RbacRegion): RegionScope
   return 'ภาคกลาง';
 }
 
+function normalizeRbacRegionInput(raw?: unknown): RbacRegion | null {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'central' || val === 'ภาคกลาง' || val === 'ภาคตะวันออก' || val === 'ภาคตะวันตก' || val === 'ส่วนกลาง') {
+    return 'central';
+  }
+  if (val === 'north' || val === 'northern' || val === 'ภาคเหนือ') {
+    return 'north';
+  }
+  if (val === 'isan' || val === 'northeast' || val === 'northeastern' || val === 'ภาคตะวันออกเฉียงเหนือ' || val === 'ภาคอีสาน') {
+    return 'isan';
+  }
+  if (val === 'south' || val === 'southern' || val === 'ภาคใต้') {
+    return 'south';
+  }
+  return null;
+}
+
 function parseUserProfileDoc(uid: string, data: DocumentData): RbacUserProfile {
-  const rawRole = String(data.role || '');
+  const rawRole = String(data.role || '').trim().toLowerCase();
   const validRole: RbacRole =
     rawRole === 'super_admin' ||
     rawRole === 'central_admin' ||
@@ -281,20 +298,22 @@ function parseUserProfileDoc(uid: string, data: DocumentData): RbacUserProfile {
       ? 'super_admin'
       : 'viewer';
 
-  const rawRegion = String(data.region || '');
   const validRegion: RbacRegion =
-    rawRegion === 'central' || rawRegion === 'north' || rawRegion === 'isan' || rawRegion === 'south'
-      ? rawRegion
-      : thaiRegionToRbacRegion(typeof data.regionScope === 'string' ? data.regionScope : null);
+    normalizeRbacRegionInput(data.region) ??
+    normalizeRbacRegionInput(data.regionScope) ??
+    'central';
 
-  const rawStatus = String(data.status || 'active');
+  const rawStatus = String(data.status ?? '').trim().toLowerCase();
   const validStatus: RbacUserStatus =
+    rawStatus === 'active' ||
     rawStatus === 'approved' ||
     rawStatus === 'pending' ||
     rawStatus === 'rejected' ||
     rawStatus === 'inactive'
       ? rawStatus
-      : 'active';
+      : isBootstrappedSuperAdminEmail(String(data.email || ''))
+      ? 'active'
+      : 'pending';
 
   const name = String(data.name || data.displayName || String(data.email || '').split('@')[0] || 'ผู้ใช้งาน').trim();
 
@@ -1801,10 +1820,19 @@ export async function submitQuotationToCentral(params: {
     }
   }
 
+  const safeSequence =
+    Number.isFinite(params.sequenceNumber) && params.sequenceNumber >= 1
+      ? Math.floor(params.sequenceNumber)
+      : 1;
+  const safeQuotationNumber = params.quotationNumber.trim().slice(0, 40) || 'QT-DRAFT';
+  const safeCreatedByName = String(profile.name || fbUser.email).trim().slice(0, 120) || 'ผู้ใช้งาน';
+  const safePreparerName = (params.centralPreparerName || '').trim().slice(0, 120) || 'ชัยวัฒน์ โฉมศรี';
+  const safeApproverName = (params.centralApproverName || '').trim().slice(0, 120) || 'คุณภาณุพล นฤสิงห์สำราญ';
+
   if (isUpdate) {
     const updatePayload: Record<string, unknown> = {
-      quotationNumber: params.quotationNumber.slice(0, 40),
-      sequenceNumber: Math.max(1, Math.floor(params.sequenceNumber)),
+      quotationNumber: safeQuotationNumber,
+      sequenceNumber: safeSequence,
       status: 'pending_approval',
       formData: cleanForm,
       updatedAt: serverTimestamp(),
@@ -1818,41 +1846,74 @@ export async function submitQuotationToCentral(params: {
       handleFirestoreError(err, OperationType.UPDATE, `quotations/${recordId}`);
     }
   } else {
+    const createPayload = {
+      id: recordId,
+      quotationId: recordId,
+      quotationNumber: safeQuotationNumber,
+      sequenceNumber: safeSequence,
+      region: safeRegion,
+      createdByUid: fbUser.uid,
+      createdBy: fbUser.uid,
+      createdByEmail: normalizeEmail(fbUser.email),
+      createdByName: safeCreatedByName,
+      status: 'pending_approval' as const,
+      formData: cleanForm,
+      centralPreparerName: safePreparerName,
+      centralApproverName: safeApproverName,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
     try {
-      await setDoc(docRef, {
-        id: recordId,
-        quotationId: recordId,
-        quotationNumber: params.quotationNumber.slice(0, 40),
-        sequenceNumber: Math.max(1, Math.floor(params.sequenceNumber)),
-        region: safeRegion,
-        createdByUid: fbUser.uid,
-        createdBy: fbUser.uid,
-        createdByEmail: normalizeEmail(fbUser.email),
-        createdByName: String(profile.name || fbUser.email).slice(0, 120),
-        status: 'pending_approval',
-        formData: cleanForm,
-        centralPreparerName: (params.centralPreparerName || 'ชัยวัฒน์ โฉมศรี').slice(0, 120),
-        centralApproverName: (params.centralApproverName || 'คุณภาณุพล นฤสิงห์สำราญ').slice(0, 120),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } catch (err) {
-      // Log live user profile metadata to make any permission issue immediately diagnosable
-      try {
-        const uSnap = await getDoc(doc(db, 'users', fbUser.uid));
-        console.error('Quotation create denied — live user profile:', {
-          uid: fbUser.uid,
-          email: fbUser.email,
-          emailVerified: fbUser.emailVerified,
-          safeRegion,
-          clientRole: profile.role,
-          clientStatus: profile.status,
-          dbUser: uSnap.exists() ? uSnap.data() : 'MISSING',
-        });
-      } catch {
-        // ignore secondary diagnostic read failure
+      await setDoc(docRef, createPayload);
+    } catch (firstErr) {
+      const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr || '');
+      const isPermErr =
+        firstMsg.includes('permission-denied') || firstMsg.includes('Missing or insufficient permissions');
+
+      let finalErr: unknown = firstErr;
+      if (isPermErr) {
+        // Retry once after forcing an Auth ID token refresh in case claims/email_verified were stale
+        try {
+          await fbUser.getIdToken(true);
+          await setDoc(docRef, createPayload);
+          finalErr = null;
+        } catch (retryErr) {
+          finalErr = retryErr;
+        }
       }
-      handleFirestoreError(err, OperationType.CREATE, `quotations/${recordId}`);
+
+      if (finalErr) {
+        const finalMsg = finalErr instanceof Error ? finalErr.message : String(finalErr || '');
+        if (
+          finalMsg.includes('permission-denied') ||
+          finalMsg.includes('Missing or insufficient permissions')
+        ) {
+          let diag = `op:create | path:quotations/${recordId} | email:${normalizeEmail(fbUser.email)} (${fbUser.emailVerified ? 'verified' : 'unverified'}) | targetRegion:${safeRegion} | clientRole:${profile.role} | clientStatus:${profile.status} | clientRegion:${profile.region}`;
+          try {
+            const uSnap = await getDoc(doc(db, 'users', fbUser.uid));
+            if (uSnap.exists()) {
+              const ud = uSnap.data() || {};
+              diag += ` | dbRole:${String(ud.role ?? 'MISSING')} | dbStatus:${String(ud.status ?? 'MISSING')} | dbRegion:${String(ud.region ?? 'MISSING')} | dbRegionScope:${String(ud.regionScope ?? 'MISSING')}`;
+            } else {
+              diag += ' | dbUserDoc:MISSING';
+            }
+          } catch {
+            diag += ' | dbUserDoc:UNREADABLE';
+          }
+          console.error('Quotation create denied — full diagnostic:', {
+            uid: fbUser.uid,
+            diag,
+            error: finalMsg,
+            payloadKeys: Object.keys(createPayload),
+            formDataKeys: Object.keys(cleanForm),
+          });
+          throw new Error(
+            `ไม่มีสิทธิ์ดำเนินการในส่วนนี้ (ถูกปฏิเสธโดย Firestore Security Rules) [${diag}]`
+          );
+        }
+        handleFirestoreError(finalErr, OperationType.CREATE, `quotations/${recordId}`);
+      }
     }
   }
 
