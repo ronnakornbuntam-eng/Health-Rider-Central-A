@@ -365,8 +365,27 @@ export function formatAuthErrorThai(error: unknown): string {
 
 export function formatFirestoreErrorThai(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error || '');
+  // Preserve already-formatted diagnostic messages produced by batch import or RBAC checks
+  if (raw.startsWith('ไม่มีสิทธิ์ดำเนินการในส่วนนี้')) {
+    return raw;
+  }
   if (raw.includes('Missing or insufficient permissions') || raw.includes('permission-denied')) {
-    return 'ไม่มีสิทธิ์ดำเนินการในส่วนนี้ (ถูกปฏิเสธโดย Firestore Security Rules)';
+    let detail = '';
+    try {
+      const parsed = JSON.parse(raw) as Partial<FirestoreErrorInfo>;
+      const parts: string[] = [];
+      if (parsed.operationType) parts.push(`op:${parsed.operationType}`);
+      if (parsed.path) parts.push(`path:${parsed.path}`);
+      if (parsed.authInfo?.email) {
+        parts.push(
+          `email:${parsed.authInfo.email} (${parsed.authInfo.emailVerified ? 'verified' : 'unverified'})`
+        );
+      }
+      if (parts.length > 0) detail = ` [${parts.join(' | ')}]`;
+    } catch {
+      // Raw SDK error string (non-JSON)
+    }
+    return `ไม่มีสิทธิ์ดำเนินการในส่วนนี้ (ถูกปฏิเสธโดย Firestore Security Rules)${detail}`;
   }
   if (raw.includes('Quota exceeded')) {
     return 'เกินโควต้าการใช้งานฐานข้อมูลประจำวัน กรุณาลองใหม่วันพรุ่งนี้';
@@ -531,7 +550,14 @@ async function resolveAndValidateRbacProfile(
 
   const data = snap.data() || {};
   const needsLegacyUpgrade =
-    isBootstrapAdmin && (!data.name || !data.role || !data.region || !data.status);
+    isBootstrapAdmin && (
+      !data.name ||
+      !data.role ||
+      !data.region ||
+      !data.status ||
+      data.role !== 'super_admin' ||
+      data.status !== 'active'
+    );
 
   if (needsLegacyUpgrade) {
     const displayName = String(
@@ -2098,11 +2124,15 @@ export async function saveHospitalsBatchToFirestore(
   }
   if (hospitalsList.length === 0) return 0;
 
-  // Ensure auth token claims are fresh before committing batch writes
+  // Force fresh ID token claims once before batch writes
   try {
-    await fbUser.getIdToken();
+    await fbUser.getIdToken(true);
   } catch {
-    // proceed with current token if offline check fails transiently
+    try {
+      await fbUser.getIdToken();
+    } catch {
+      // proceed with current token if offline check fails transiently
+    }
   }
 
   const dedupedMap = new Map<string, HospitalContract>();
@@ -2112,9 +2142,25 @@ export async function saveHospitalsBatchToFirestore(
   });
   const dedupedItems = Array.from(dedupedMap.values());
 
-  const CHUNK_SIZE = 50;
+  const CHUNK_SIZE = 25;
   const currentEmail = normalizeEmail(fbUser.email);
   const validIdRegex = /^[a-zA-Z0-9_-]{1,128}$/;
+
+  const buildPayload = (hosp: HospitalContract, existingData: DocumentData | null) => {
+    const rawExistingUid = existingData?.ownerUid ? String(existingData.ownerUid) : '';
+    const rawExistingEmail = existingData?.ownerEmail
+      ? normalizeEmail(String(existingData.ownerEmail))
+      : '';
+    const ownerUid = validIdRegex.test(rawExistingUid) ? rawExistingUid : fbUser.uid;
+    const ownerEmail = isValidEmailFormat(rawExistingEmail) ? rawExistingEmail : currentEmail;
+    const createdAtValue =
+      existingData?.createdAt instanceof Timestamp
+        ? existingData.createdAt
+        : serverTimestamp();
+    return sanitizeHospitalPayload(hosp, hosp.id, ownerUid, ownerEmail, createdAtValue);
+  };
+
+  let savedCount = 0;
 
   for (let i = 0; i < dedupedItems.length; i += CHUNK_SIZE) {
     const chunk = dedupedItems.slice(i, i + CHUNK_SIZE);
@@ -2124,41 +2170,86 @@ export async function saveHospitalsBatchToFirestore(
         try {
           return await getDoc(ref);
         } catch (firstErr) {
-          // Retry once for transient network hiccups; for Super Admin allow clean overwrite fallback if doc unreadable
           try {
             return await getDoc(ref);
-          } catch {
+          } catch (secondErr) {
             if (profile.role === 'super_admin') {
               return null;
             }
-            throw firstErr;
+            handleFirestoreError(secondErr ?? firstErr, OperationType.GET, `hospitals/${hosp.id}`);
           }
         }
       })
     );
     const batch = writeBatch(db);
-    chunk.forEach((hosp, idx) => {
-      const docRef = doc(db, 'hospitals', hosp.id);
+    const preparedPayloads = chunk.map((hosp, idx) => {
       const snap = existingSnaps[idx];
       const existingData = snap && snap.exists() ? snap.data() : null;
-      const rawExistingUid = existingData?.ownerUid ? String(existingData.ownerUid) : '';
-      const rawExistingEmail = existingData?.ownerEmail
-        ? normalizeEmail(String(existingData.ownerEmail))
-        : '';
-      const ownerUid = validIdRegex.test(rawExistingUid) ? rawExistingUid : fbUser.uid;
-      const ownerEmail = isValidEmailFormat(rawExistingEmail) ? rawExistingEmail : currentEmail;
-      const createdAtValue =
-        existingData?.createdAt instanceof Timestamp
-          ? existingData.createdAt
-          : serverTimestamp();
-      batch.set(
-        docRef,
-        sanitizeHospitalPayload(hosp, hosp.id, ownerUid, ownerEmail, createdAtValue)
-      );
+      return buildPayload(hosp, existingData);
+    });
+    chunk.forEach((hosp, idx) => {
+      batch.set(doc(db, 'hospitals', hosp.id), preparedPayloads[idx]);
     });
     try {
       await batch.commit();
+      savedCount += chunk.length;
     } catch (err) {
+      const rawErr = err instanceof Error ? err.message : String(err || '');
+      if (rawErr.includes('permission-denied') || rawErr.includes('Missing or insufficient permissions')) {
+        // Inspect live Firestore user profile and isolate whether all docs or specific rows failed
+        let roleDiag = `clientRole:${profile.role}, email:${currentEmail}, verified:${fbUser.emailVerified}`;
+        try {
+          const userSnap = await getDoc(doc(db, 'users', fbUser.uid));
+          if (userSnap.exists()) {
+            const ud = userSnap.data() || {};
+            roleDiag += `, dbRole:${String(ud.role ?? 'missing')}, dbStatus:${String(ud.status ?? 'missing')}, dbRegion:${String(ud.region ?? 'missing')}`;
+          } else {
+            roleDiag += ', dbUserDoc:MISSING';
+          }
+        } catch {
+          roleDiag += ', dbUserDoc:UNREADABLE';
+        }
+
+        const failedItems: string[] = [];
+        let firstFailReason = rawErr;
+        for (let idx = 0; idx < chunk.length; idx++) {
+          const hosp = chunk[idx];
+          try {
+            await setDoc(doc(db, 'hospitals', hosp.id), preparedPayloads[idx]);
+            savedCount++;
+          } catch (singleErr) {
+            const seMsg = singleErr instanceof Error ? singleErr.message : String(singleErr || '');
+            firstFailReason = seMsg;
+            failedItems.push(`${hosp.name} (${hosp.id})`);
+            console.error('Hospital import row rejected:', {
+              id: hosp.id,
+              name: hosp.name,
+              region: hosp.region,
+              roleDiag,
+              error: seMsg,
+              payload: preparedPayloads[idx],
+            });
+            // If the very first 2 rows fail identically, abort early rather than hammering Firestore
+            if (failedItems.length >= 2 && savedCount === 0) {
+              break;
+            }
+          }
+        }
+
+        if (failedItems.length > 0) {
+          console.error('Batch hospital import permission diagnosis:', {
+            savedCount,
+            total: dedupedItems.length,
+            failedSample: failedItems.slice(0, 5),
+            roleDiag,
+            firstFailReason,
+          });
+          throw new Error(
+            `ไม่มีสิทธิ์ดำเนินการในส่วนนี้ (ถูกปฏิเสธโดย Firestore Security Rules) — บันทึกได้ ${savedCount}/${dedupedItems.length} แห่ง · แถวที่ติด: ${failedItems.slice(0, 3).join(', ')} [${roleDiag}]`
+          );
+        }
+        continue;
+      }
       handleFirestoreError(err, OperationType.WRITE, 'hospitals');
     }
   }
@@ -2171,7 +2262,7 @@ export async function saveHospitalsBatchToFirestore(
     details: `นำเข้า/บันทึกข้อมูลโรงพยาบาลจำนวน ${dedupedItems.length} แห่ง`,
   });
 
-  return dedupedItems.length;
+  return savedCount;
 }
 
 export async function deleteHospitalFromFirestore(hospitalId: string): Promise<void> {

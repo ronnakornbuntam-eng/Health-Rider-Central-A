@@ -441,6 +441,38 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidHospitalCore(data, hospitalId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'ownerEmail', 'name', 'region', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'ownerEmail',
+          'hcode', 'cusCode', 'contractNumber', 'name', 'hospitalType', 'healthDistrict',
+          'contractCategory', 'contractBillingType', 'fiscalYear', 'procurementDocKind',
+          'hasPendingChanges', 'pendingChangeId',
+          'contractStartDate', 'contractExpiryDate', 'contractDuration', 'daysUntilExpiry',
+          'contractStatus', 'serviceUsageStatus', 'cancelledDate', 'cancelledReason',
+          'province', 'region', 'address',
+          'hospitalPhone', 'hospitalDirector', 'hospitalCoordinator',
+          'totalBudget', 'spentBudget', 'remainingBudget', 'spentPercent',
+          'poAmount', 'dailyBurnRate', 'estimatedRunoutDays',
+          'amName', 'amPhone', 'amEmail',
+          'statusRisk', 'legalStatus', 'stampDutyStatus', 'stampPaymentEvidence',
+          'monthlyTransactions', 'lastUpdated',
+          'alertType', 'alertDescription', 'systemRecommendation',
+          'documents', 'attachedFiles', 'hasBankGuarantee', 'bankGuarantee',
+          'monthlyBillings', 'auditLogs',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && isValidId(data.id) && data.id == hospitalId &&
+        data.ownerUid is string && isValidId(data.ownerUid) &&
+        isValidEmail(data.ownerEmail) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+        isValidThaiRegion(data.region) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // USERS (RBAC Profiles & Status Enforcement)
     // =========================================================================
@@ -649,11 +681,11 @@ service cloud.firestore {
 
       allow create: if isValidId(hospitalId) &&
         isActiveRbacUser() &&
-        isValidHospitalRecord(incoming(), hospitalId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time && (
-          isSuperAdmin() || (
+          (isSuperAdmin() && isValidHospitalCore(incoming(), hospitalId)) || (
             canWriteRegionData() &&
+            isValidHospitalRecord(incoming(), hospitalId) &&
             incoming().ownerUid == request.auth.uid &&
             matchesMyThaiRegion(incoming().region)
           )
@@ -661,10 +693,10 @@ service cloud.firestore {
 
       allow update: if isValidId(hospitalId) &&
         isActiveRbacUser() &&
-        isValidHospitalRecord(incoming(), hospitalId) &&
         incoming().updatedAt == request.time && (
-          isSuperAdmin() || (
+          (isSuperAdmin() && isValidHospitalCore(incoming(), hospitalId)) || (
             canWriteRegionData() &&
+            isValidHospitalRecord(incoming(), hospitalId) &&
             matchesMyThaiRegion(existing().region) &&
             matchesMyThaiRegion(incoming().region) &&
             incoming().id == existing().id &&
@@ -692,9 +724,12 @@ service cloud.firestore {
         );
 
       allow delete: if isValidId(hospitalId) &&
-        isActiveRbacUser() &&
-        canDeleteRegionData() &&
-        matchesMyThaiRegion(existing().region);
+        isActiveRbacUser() && (
+          isSuperAdmin() || (
+            canDeleteRegionData() &&
+            matchesMyThaiRegion(existing().region)
+          )
+        );
     }
 
     match /admins/{adminId} {
