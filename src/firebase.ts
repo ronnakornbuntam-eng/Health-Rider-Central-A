@@ -1889,7 +1889,31 @@ export async function submitQuotationToCentral(params: {
           finalMsg.includes('permission-denied') ||
           finalMsg.includes('Missing or insufficient permissions')
         ) {
+          const idOk = /^[a-zA-Z0-9_-]{1,128}$/.test(recordId);
+          const uidOk = /^[a-zA-Z0-9_-]{1,128}$/.test(fbUser.uid);
+          const emailOk = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(createPayload.createdByEmail);
+          const badFields: string[] = [];
+          if (!idOk) badFields.push('id');
+          if (!uidOk) badFields.push('uid');
+          if (!emailOk) badFields.push('createdByEmail');
+          if (!Number.isInteger(createPayload.sequenceNumber) || createPayload.sequenceNumber < 1) badFields.push('sequenceNumber');
+          if (!createPayload.quotationNumber || createPayload.quotationNumber.length > 40) badFields.push('quotationNumber');
+          if (!createPayload.createdByName || createPayload.createdByName.length > 120) badFields.push('createdByName');
+          if (!createPayload.centralPreparerName || createPayload.centralPreparerName.length > 120) badFields.push('centralPreparerName');
+          if (!createPayload.centralApproverName || createPayload.centralApproverName.length > 120) badFields.push('centralApproverName');
+          if (!cleanForm.hospitalName || cleanForm.hospitalName.length > 160) badFields.push('fd.hospitalName');
+          if (!cleanForm.hospitalAddress || cleanForm.hospitalAddress.length > 300) badFields.push('fd.hospitalAddress');
+          if (!cleanForm.agencyName || cleanForm.agencyName.length > 160) badFields.push('fd.agencyName');
+          if (!cleanForm.serviceName || cleanForm.serviceName.length > 160) badFields.push('fd.serviceName');
+          if (!cleanForm.unitName || cleanForm.unitName.length > 30) badFields.push('fd.unitName');
+          if (!cleanForm.amName || cleanForm.amName.length > 120) badFields.push('fd.amName');
+          if (!cleanForm.amPhone || cleanForm.amPhone.length > 40) badFields.push('fd.amPhone');
+          if (!cleanForm.amEmail || cleanForm.amEmail.length > 160) badFields.push('fd.amEmail');
+
           let diag = `op:create | path:quotations/${recordId} | email:${normalizeEmail(fbUser.email)} (${fbUser.emailVerified ? 'verified' : 'unverified'}) | targetRegion:${safeRegion} | clientRole:${profile.role} | clientStatus:${profile.status} | clientRegion:${profile.region}`;
+          if (badFields.length > 0) {
+            diag += ` | badFields:${badFields.join(',')}`;
+          }
           try {
             const uSnap = await getDoc(doc(db, 'users', fbUser.uid));
             if (uSnap.exists()) {

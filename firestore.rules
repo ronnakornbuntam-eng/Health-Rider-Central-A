@@ -64,8 +64,20 @@ service cloud.firestore {
       return get(userDocPath()).data;
     }
 
+    function normStr(raw) {
+      return raw is string ? raw.trim().lower() : '';
+    }
+
     function isApprovedStatus(status) {
-      return status is string && status.trim().lower() in ['active', 'approved'];
+      return normStr(status) in ['active', 'approved'];
+    }
+
+    function profileIsActive(p) {
+      return isApprovedStatus(p.get('status', ''));
+    }
+
+    function profileRole(p) {
+      return normStr(p.get('role', ''));
     }
 
     function normalizeRegionCode(raw) {
@@ -77,41 +89,59 @@ service cloud.firestore {
       ) : '';
     }
 
-    function myStatus() {
-      return (hasUserProfile() && 'status' in myProfile() && myProfile().status is string)
-        ? myProfile().status.trim().lower()
-        : '';
+    function profileRegionCode(p) {
+      return normalizeRegionCode(p.get('region', '')) != ''
+        ? normalizeRegionCode(p.get('region', ''))
+        : normalizeRegionCode(p.get('regionScope', ''));
     }
 
-    function myRole() {
-      return (hasUserProfile() && 'role' in myProfile() && myProfile().role is string)
-        ? myProfile().role.trim().lower()
-        : '';
+    function matchesRegionCode(regCode, thaiRegion) {
+      return (regCode == 'central' && thaiRegion in ['ภาคกลาง', 'ภาคตะวันออก', 'ภาคตะวันตก']) ||
+        (regCode == 'north' && thaiRegion == 'ภาคเหนือ') ||
+        (regCode == 'isan' && thaiRegion == 'ภาคตะวันออกเฉียงเหนือ') ||
+        (regCode == 'south' && thaiRegion == 'ภาคใต้');
     }
 
-    function myRegionCode() {
-      return (hasUserProfile() && 'region' in myProfile() && myProfile().region is string && normalizeRegionCode(myProfile().region) != '')
-        ? normalizeRegionCode(myProfile().region)
-        : (hasUserProfile() && 'regionScope' in myProfile() && myProfile().regionScope is string
-            ? normalizeRegionCode(myProfile().regionScope)
-            : '');
+    function profileMatchesThaiRegion(p, thaiRegion) {
+      return profileIsActive(p) && (
+        profileRole(p) in ['super_admin', 'central_admin'] ||
+        matchesRegionCode(profileRegionCode(p), thaiRegion)
+      );
+    }
+
+    function profileMatchesRbacRegion(p, rbacRegion) {
+      return profileIsActive(p) && (
+        profileRole(p) in ['super_admin', 'central_admin'] ||
+        (profileRegionCode(p) != '' && profileRegionCode(p) == normalizeRegionCode(rbacRegion))
+      );
+    }
+
+    function profileCanWrite(p) {
+      return profileIsActive(p) &&
+        profileRole(p) in ['super_admin', 'central_admin', 'regional_admin', 'regional_user'];
+    }
+
+    function profileCanCreateQuotation(p, thaiRegion) {
+      return profileCanWrite(p) && profileMatchesThaiRegion(p, thaiRegion);
     }
 
     function isActiveRbacUser() {
-      return isBootstrappedSuperAdmin() || (hasUserProfile() && isApprovedStatus(myStatus()));
+      return isBootstrappedSuperAdmin() || (hasUserProfile() && profileIsActive(myProfile()));
     }
 
     function isSuperAdmin() {
       return isBootstrappedSuperAdmin() || (
-        isActiveRbacUser() &&
-        myRole() == 'super_admin'
+        hasUserProfile() &&
+        profileIsActive(myProfile()) &&
+        profileRole(myProfile()) == 'super_admin'
       );
     }
 
     function isCentralAdmin() {
-      return isSuperAdmin() || (
-        isActiveRbacUser() &&
-        myRole() == 'central_admin'
+      return isBootstrappedSuperAdmin() || (
+        hasUserProfile() &&
+        profileIsActive(myProfile()) &&
+        profileRole(myProfile()) in ['super_admin', 'central_admin']
       );
     }
 
@@ -120,21 +150,27 @@ service cloud.firestore {
     }
 
     function isRegionalAdmin() {
-      return isActiveRbacUser() &&
-        myRole() == 'regional_admin';
+      return hasUserProfile() &&
+        profileIsActive(myProfile()) &&
+        profileRole(myProfile()) == 'regional_admin';
     }
 
     function isRegionalUser() {
-      return isActiveRbacUser() &&
-        myRole() == 'regional_user';
+      return hasUserProfile() &&
+        profileIsActive(myProfile()) &&
+        profileRole(myProfile()) == 'regional_user';
     }
 
     function canWriteRegionData() {
-      return isCentralAdmin() || isRegionalAdmin() || isRegionalUser();
+      return isBootstrappedSuperAdmin() || (hasUserProfile() && profileCanWrite(myProfile()));
     }
 
     function canDeleteRegionData() {
-      return isSuperAdmin() || isRegionalAdmin();
+      return isBootstrappedSuperAdmin() || (
+        hasUserProfile() &&
+        profileIsActive(myProfile()) &&
+        profileRole(myProfile()) in ['super_admin', 'regional_admin']
+      );
     }
 
     function isValidRbacRole(role) {
@@ -173,21 +209,14 @@ service cloud.firestore {
     }
 
     function matchesMyThaiRegion(thaiRegion) {
-      return isCentralAdmin() || (
-        isActiveRbacUser() && (
-          (myRegionCode() == 'central' && thaiRegion in ['ภาคกลาง', 'ภาคตะวันออก', 'ภาคตะวันตก']) ||
-          (myRegionCode() == 'north' && thaiRegion == 'ภาคเหนือ') ||
-          (myRegionCode() == 'isan' && thaiRegion == 'ภาคตะวันออกเฉียงเหนือ') ||
-          (myRegionCode() == 'south' && thaiRegion == 'ภาคใต้')
-        )
+      return isBootstrappedSuperAdmin() || (
+        hasUserProfile() && profileMatchesThaiRegion(myProfile(), thaiRegion)
       );
     }
 
     function matchesMyRbacRegion(rbacRegion) {
-      return isCentralAdmin() || (
-        isActiveRbacUser() &&
-        myRegionCode() != '' &&
-        myRegionCode() == normalizeRegionCode(rbacRegion)
+      return isBootstrappedSuperAdmin() || (
+        hasUserProfile() && profileMatchesRbacRegion(myProfile(), rbacRegion)
       );
     }
 
@@ -670,26 +699,33 @@ service cloud.firestore {
     // QUOTATIONS (Regional Scoped, Central Admin & Super Admin Full Scope)
     // =========================================================================
     match /quotations/{quotationId} {
-      allow get: if isValidId(quotationId) && isActiveRbacUser() && (
-        isCentralAdmin() || resource == null || matchesMyThaiRegion(existing().region)
+      allow get: if isValidId(quotationId) && (
+        isBootstrappedSuperAdmin() || (
+          hasUserProfile() &&
+          profileIsActive(myProfile()) && (
+            resource == null ||
+            existing().createdByUid == request.auth.uid ||
+            profileMatchesThaiRegion(myProfile(), existing().region)
+          )
+        )
       );
-      allow list: if isActiveRbacUser() && (
-        isCentralAdmin() || matchesMyThaiRegion(existing().region)
+      allow list: if isBootstrappedSuperAdmin() || (
+        hasUserProfile() &&
+        profileMatchesThaiRegion(myProfile(), existing().region)
       );
 
       allow create: if isValidId(quotationId) &&
-        isActiveRbacUser() &&
-        canWriteRegionData() &&
         isValidQuotationRequest(incoming(), quotationId) &&
         incoming().createdByUid == request.auth.uid &&
         (!('createdBy' in incoming()) || incoming().createdBy == request.auth.uid) &&
-        matchesMyThaiRegion(incoming().region) &&
         incoming().status == 'pending_approval' &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time && (
+          isBootstrappedSuperAdmin() ||
+          (hasUserProfile() && profileCanCreateQuotation(myProfile(), incoming().region))
+        );
 
       allow update: if isValidId(quotationId) &&
-        isActiveRbacUser() &&
         isValidQuotationRequest(incoming(), quotationId) &&
         incoming().id == existing().id &&
         incoming().createdByUid == existing().createdByUid &&
@@ -698,8 +734,8 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           isCentralAdmin() || (
-            canWriteRegionData() &&
-            matchesMyThaiRegion(existing().region) &&
+            hasUserProfile() &&
+            profileCanCreateQuotation(myProfile(), existing().region) &&
             incoming().region == existing().region &&
             existing().status in ['pending_approval', 'revision_requested'] &&
             incoming().status == 'pending_approval' &&
