@@ -1891,24 +1891,30 @@ export async function submitQuotationToCentral(params: {
         ) {
           const idOk = /^[a-zA-Z0-9_-]{1,128}$/.test(recordId);
           const uidOk = /^[a-zA-Z0-9_-]{1,128}$/.test(fbUser.uid);
-          const emailOk = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(createPayload.createdByEmail);
           const badFields: string[] = [];
-          if (!idOk) badFields.push('id');
-          if (!uidOk) badFields.push('uid');
-          if (!emailOk) badFields.push('createdByEmail');
-          if (!Number.isInteger(createPayload.sequenceNumber) || createPayload.sequenceNumber < 1) badFields.push('sequenceNumber');
-          if (!createPayload.quotationNumber || createPayload.quotationNumber.length > 40) badFields.push('quotationNumber');
-          if (!createPayload.createdByName || createPayload.createdByName.length > 120) badFields.push('createdByName');
-          if (!createPayload.centralPreparerName || createPayload.centralPreparerName.length > 120) badFields.push('centralPreparerName');
-          if (!createPayload.centralApproverName || createPayload.centralApproverName.length > 120) badFields.push('centralApproverName');
-          if (!cleanForm.hospitalName || cleanForm.hospitalName.length > 160) badFields.push('fd.hospitalName');
-          if (!cleanForm.hospitalAddress || cleanForm.hospitalAddress.length > 300) badFields.push('fd.hospitalAddress');
-          if (!cleanForm.agencyName || cleanForm.agencyName.length > 160) badFields.push('fd.agencyName');
-          if (!cleanForm.serviceName || cleanForm.serviceName.length > 160) badFields.push('fd.serviceName');
-          if (!cleanForm.unitName || cleanForm.unitName.length > 30) badFields.push('fd.unitName');
-          if (!cleanForm.amName || cleanForm.amName.length > 120) badFields.push('fd.amName');
-          if (!cleanForm.amPhone || cleanForm.amPhone.length > 40) badFields.push('fd.amPhone');
-          if (!cleanForm.amEmail || cleanForm.amEmail.length > 160) badFields.push('fd.amEmail');
+          if (!idOk) badFields.push(`id:${recordId}`);
+          if (!uidOk) badFields.push(`uid:${fbUser.uid}`);
+          if (!Number.isFinite(createPayload.sequenceNumber) || createPayload.sequenceNumber < 0) badFields.push(`seq:${String(createPayload.sequenceNumber)}`);
+          if (!createPayload.quotationNumber || createPayload.quotationNumber.length > 60) badFields.push(`qtNo:${createPayload.quotationNumber.length}`);
+          if (!createPayload.createdByName || createPayload.createdByName.length > 160) badFields.push(`createdByName:${createPayload.createdByName.length}`);
+          if (createPayload.createdByEmail.length > 160) badFields.push(`emailLen:${createPayload.createdByEmail.length}`);
+          if (Object.keys(cleanForm).length > 40) badFields.push(`fdKeys:${Object.keys(cleanForm).length}`);
+          if (cleanForm.hospitalName.length > 160) badFields.push(`fd.hospitalName:${cleanForm.hospitalName.length}`);
+          if (cleanForm.hospitalAddress.length > 300) badFields.push(`fd.hospitalAddress:${cleanForm.hospitalAddress.length}`);
+          if (cleanForm.hospitalTaxId.length > 30) badFields.push(`fd.hospitalTaxId:${cleanForm.hospitalTaxId.length}`);
+          if (cleanForm.issueDate.length > 60) badFields.push(`fd.issueDate:${cleanForm.issueDate.length}`);
+          if (cleanForm.agencyName.length > 160) badFields.push(`fd.agencyName:${cleanForm.agencyName.length}`);
+          if (cleanForm.serviceName.length > 160) badFields.push(`fd.serviceName:${cleanForm.serviceName.length}`);
+          if (cleanForm.unitName.length > 30) badFields.push(`fd.unitName:${cleanForm.unitName.length}`);
+          if (cleanForm.serviceVolumeText.length > 120) badFields.push(`fd.serviceVolumeText:${cleanForm.serviceVolumeText.length}`);
+          if (cleanForm.servicePeriodText.length > 120) badFields.push(`fd.servicePeriodText:${cleanForm.servicePeriodText.length}`);
+          if (cleanForm.deliveryMethodText.length > 120) badFields.push(`fd.deliveryMethodText:${cleanForm.deliveryMethodText.length}`);
+          if (cleanForm.contractTypeText.length > 120) badFields.push(`fd.contractTypeText:${cleanForm.contractTypeText.length}`);
+          if (cleanForm.quantity.length > 30) badFields.push(`fd.quantity:${cleanForm.quantity.length}`);
+          if (cleanForm.unitPrice.length > 30) badFields.push(`fd.unitPrice:${cleanForm.unitPrice.length}`);
+          if (cleanForm.manualSubtotal.length > 30) badFields.push(`fd.manualSubtotal:${cleanForm.manualSubtotal.length}`);
+          if (cleanForm.budgetLimit.length > 30) badFields.push(`fd.budgetLimit:${cleanForm.budgetLimit.length}`);
+          if (cleanForm.customVatAmount.length > 30) badFields.push(`fd.customVatAmount:${cleanForm.customVatAmount.length}`);
 
           let diag = `op:create | path:quotations/${recordId} | email:${normalizeEmail(fbUser.email)} (${fbUser.emailVerified ? 'verified' : 'unverified'}) | targetRegion:${safeRegion} | clientRole:${profile.role} | clientStatus:${profile.status} | clientRegion:${profile.region}`;
           if (badFields.length > 0) {
@@ -1918,7 +1924,7 @@ export async function submitQuotationToCentral(params: {
             const uSnap = await getDoc(doc(db, 'users', fbUser.uid));
             if (uSnap.exists()) {
               const ud = uSnap.data() || {};
-              diag += ` | dbRole:${String(ud.role ?? 'MISSING')} | dbStatus:${String(ud.status ?? 'MISSING')} | dbRegion:${String(ud.region ?? 'MISSING')} | dbRegionScope:${String(ud.regionScope ?? 'MISSING')}`;
+              diag += ` | dbRole:${JSON.stringify(ud.role)} | dbStatus:${JSON.stringify(ud.status)} | dbRegion:${JSON.stringify(ud.region)} | dbRegionScope:${JSON.stringify(ud.regionScope)}`;
             } else {
               diag += ' | dbUserDoc:MISSING';
             }

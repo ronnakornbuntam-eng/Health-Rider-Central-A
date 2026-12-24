@@ -125,6 +125,19 @@ service cloud.firestore {
       return profileCanWrite(p) && profileMatchesThaiRegion(p, thaiRegion);
     }
 
+    function isQuotationCreatorAllowed(p, targetRegion) {
+      return p.status in ['active', 'approved', 'Active', 'Approved', 'ACTIVE', 'APPROVED'] && (
+        p.role in ['super_admin', 'central_admin', 'Super_Admin', 'Central_Admin'] || (
+          p.role in ['regional_admin', 'regional_user', 'Regional_Admin', 'Regional_User'] && (
+            (p.region in ['central', 'Central', 'ภาคกลาง', 'ภาคตะวันออก', 'ภาคตะวันตก', 'ส่วนกลาง'] && targetRegion in ['ภาคกลาง', 'ภาคตะวันออก', 'ภาคตะวันตก']) ||
+            (p.region in ['north', 'North', 'northern', 'Northern', 'ภาคเหนือ'] && targetRegion == 'ภาคเหนือ') ||
+            (p.region in ['isan', 'Isan', 'northeast', 'Northeast', 'northeastern', 'Northeastern', 'ภาคตะวันออกเฉียงเหนือ', 'ภาคอีสาน'] && targetRegion == 'ภาคตะวันออกเฉียงเหนือ') ||
+            (p.region in ['south', 'South', 'southern', 'Southern', 'ภาคใต้'] && targetRegion == 'ภาคใต้')
+          )
+        )
+      );
+    }
+
     function isActiveRbacUser() {
       return isBootstrappedSuperAdmin() || (hasUserProfile() && profileIsActive(myProfile()));
     }
@@ -358,6 +371,38 @@ service cloud.firestore {
         (!('approvedByEmail' in data) || (data.approvedByEmail is string && data.approvedByEmail.size() <= 160)) &&
         (!('approvedByName' in data) || (data.approvedByName is string && data.approvedByName.size() <= 120)) &&
         (!('approvedAtLabel' in data) || (data.approvedAtLabel is string && data.approvedAtLabel.size() <= 80)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidQuotationCore(data, quotationId) {
+      return data.keys().hasAll([
+          'id', 'quotationNumber', 'region', 'createdByUid', 'status', 'formData', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'quotationId', 'quotationNumber', 'sequenceNumber', 'region',
+          'createdByUid', 'createdBy', 'createdByEmail', 'createdByName',
+          'status', 'formData', 'centralPreparerName', 'centralApproverName',
+          'reviewNote', 'approvedByEmail', 'approvedByName', 'approvedAtLabel',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && isValidId(data.id) && data.id == quotationId &&
+        (!('quotationId' in data) || (data.quotationId is string && isValidId(data.quotationId) && data.quotationId == quotationId)) &&
+        data.quotationNumber is string && data.quotationNumber.size() >= 1 && data.quotationNumber.size() <= 60 &&
+        (!('sequenceNumber' in data) || (data.sequenceNumber is number && data.sequenceNumber >= 0)) &&
+        isValidThaiRegion(data.region) &&
+        data.createdByUid is string && isValidId(data.createdByUid) &&
+        (!('createdBy' in data) || (data.createdBy is string && data.createdBy == data.createdByUid)) &&
+        (!('createdByEmail' in data) || (data.createdByEmail is string && data.createdByEmail.size() <= 160)) &&
+        (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 160)) &&
+        data.status is string && data.status in ['pending_approval', 'approved', 'revision_requested'] &&
+        data.formData is map && data.formData.size() <= 40 &&
+        (!('centralPreparerName' in data) || (data.centralPreparerName is string && data.centralPreparerName.size() <= 160)) &&
+        (!('centralApproverName' in data) || (data.centralApproverName is string && data.centralApproverName.size() <= 160)) &&
+        (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 500)) &&
+        (!('approvedByEmail' in data) || (data.approvedByEmail is string && data.approvedByEmail.size() <= 160)) &&
+        (!('approvedByName' in data) || (data.approvedByName is string && data.approvedByName.size() <= 160)) &&
+        (!('approvedAtLabel' in data) || (data.approvedAtLabel is string && data.approvedAtLabel.size() <= 100)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -715,27 +760,28 @@ service cloud.firestore {
       );
 
       allow create: if isValidId(quotationId) &&
-        isValidQuotationRequest(incoming(), quotationId) &&
+        isSignedIn() &&
+        isValidQuotationCore(incoming(), quotationId) &&
         incoming().createdByUid == request.auth.uid &&
         (!('createdBy' in incoming()) || incoming().createdBy == request.auth.uid) &&
         incoming().status == 'pending_approval' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time && (
           isBootstrappedSuperAdmin() ||
-          (hasUserProfile() && profileCanCreateQuotation(myProfile(), incoming().region))
+          (exists(userDocPath()) && isQuotationCreatorAllowed(get(userDocPath()).data, incoming().region))
         );
 
       allow update: if isValidId(quotationId) &&
-        isValidQuotationRequest(incoming(), quotationId) &&
+        isSignedIn() &&
+        isValidQuotationCore(incoming(), quotationId) &&
         incoming().id == existing().id &&
         incoming().createdByUid == existing().createdByUid &&
         (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy) &&
-        incoming().createdByEmail == existing().createdByEmail &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           isCentralAdmin() || (
-            hasUserProfile() &&
-            profileCanCreateQuotation(myProfile(), existing().region) &&
+            exists(userDocPath()) &&
+            isQuotationCreatorAllowed(get(userDocPath()).data, existing().region) &&
             incoming().region == existing().region &&
             existing().status in ['pending_approval', 'revision_requested'] &&
             incoming().status == 'pending_approval' &&
