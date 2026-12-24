@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import * as XLSX from 'xlsx';
 import {
   Wallet,
   Receipt,
@@ -13,6 +14,10 @@ import {
   ChevronsRight,
   CheckCircle2,
   AlertTriangle,
+  Pencil,
+  Calendar,
+  Clock,
+  Ban,
   X,
 } from 'lucide-react';
 import {
@@ -58,6 +63,81 @@ const formatMillionTHB = (val: number) =>
     ? `${(val / 1_000_000).toFixed(2)} ล้านบาท`
     : `${Math.round(val).toLocaleString('th-TH')} บาท`;
 
+const THAI_MONTHS = [
+  'มกราคม',
+  'กุมภาพันธ์',
+  'มีนาคม',
+  'เมษายน',
+  'พฤษภาคม',
+  'มิถุนายน',
+  'กรกฎาคม',
+  'สิงหาคม',
+  'กันยายน',
+  'ตุลาคม',
+  'พฤศจิกายน',
+  'ธันวาคม',
+];
+
+const getCurrentThaiMonthLabel = (): string => {
+  const now = new Date();
+  return `${THAI_MONTHS[now.getMonth()]} ${now.getFullYear() + 543}`;
+};
+
+const getMonthSortKey = (label: string): number => {
+  const clean = (label || '').trim();
+  const isoMatch = clean.match(/^(\d{4})-(\d{1,2})/);
+  if (isoMatch) {
+    const year = Number(isoMatch[1]);
+    const month = Number(isoMatch[2]);
+    return year * 100 + month;
+  }
+  const monthIdx = THAI_MONTHS.findIndex((m) => clean.includes(m));
+  const yearMatch = clean.match(/(\d{4})/);
+  if (monthIdx >= 0 && yearMatch) {
+    const rawYear = Number(yearMatch[1]);
+    const ceYear = rawYear >= 2400 ? rawYear - 543 : rawYear;
+    return ceYear * 100 + (monthIdx + 1);
+  }
+  return 0;
+};
+
+const splitServiceMonthYear = (label: string): { monthName: string; year: string } => {
+  const clean = (label || '').trim();
+  const isoMatch = clean.match(/^(\d{4})-(\d{1,2})/);
+  if (isoMatch) {
+    const rawYear = Number(isoMatch[1]);
+    const monthIdx = Number(isoMatch[2]) - 1;
+    return {
+      monthName: monthIdx >= 0 && monthIdx < 12 ? THAI_MONTHS[monthIdx] : clean,
+      year: String(rawYear < 2400 ? rawYear + 543 : rawYear),
+    };
+  }
+  const monthIdx = THAI_MONTHS.findIndex((m) => clean.includes(m));
+  const yearMatch = clean.match(/(\d{4})/);
+  if (monthIdx >= 0) {
+    const yr = yearMatch ? Number(yearMatch[1]) : new Date().getFullYear() + 543;
+    return {
+      monthName: THAI_MONTHS[monthIdx],
+      year: String(yr < 2400 ? yr + 543 : yr),
+    };
+  }
+  return {
+    monthName: clean || '-',
+    year: yearMatch ? yearMatch[1] : '-',
+  };
+};
+
+const getSuggestedBillingMonths = (existing: string[]): string[] => {
+  const now = new Date();
+  const generated: string[] = [];
+  for (let offset = 2; offset >= -12; offset--) {
+    const d = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+    generated.push(`${THAI_MONTHS[d.getMonth()]} ${d.getFullYear() + 543}`);
+  }
+  const merged = new Set<string>([...existing, ...generated]);
+  return Array.from(merged).sort((a, b) => getMonthSortKey(b) - getMonthSortKey(a));
+};
+
 const getRegionShort = (reg: string) => {
   if (reg.includes('ตะวันออกเฉียงเหนือ')) return 'อีสาน';
   if (reg.includes('เหนือ')) return 'เหนือ';
@@ -90,18 +170,29 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
   const [billingSource, setBillingSource] = useState<'all' | 'google_sheet' | 'manual'>('all');
   const [billingContractKind, setBillingContractKind] = useState<'all' | 'annual' | 'monthly'>('all');
   const [billingMonthFilter, setBillingMonthFilter] = useState<string>('all');
+  const [billingCaretakerFilter, setBillingCaretakerFilter] = useState<string>('all');
+  const [billingStatusFilter, setBillingStatusFilter] = useState<
+    'all' | 'active' | 'หักจากวงเงินแล้ว' | 'รอตัดวงเงิน' | 'ยกเลิก'
+  >('all');
   const [billingPageSize, setBillingPageSize] = useState<number>(25);
   const [billingPage, setBillingPage] = useState<number>(1);
 
-  // Manual Billing Modal State
+  // Add / Retroactive Edit Billing Modal State
   const [manualModalOpen, setManualModalOpen] = useState<boolean>(false);
+  const [editingTarget, setEditingTarget] = useState<{
+    hospital: HospitalContract;
+    bill: MonthlyBillingRecord;
+  } | null>(null);
   const [manualHospitalId, setManualHospitalId] = useState<string>('');
   const [manualHospitalSearch, setManualHospitalSearch] = useState<string>('');
-  const [manualMonth, setManualMonth] = useState<string>('ตุลาคม 2569');
+  const [manualCusId, setManualCusId] = useState<string>('');
+  const [manualCaretaker, setManualCaretaker] = useState<string>('');
+  const [manualMonth, setManualMonth] = useState<string>(() => getCurrentThaiMonthLabel());
   const [manualDate, setManualDate] = useState<string>(new Date().toISOString().slice(0, 10));
   const [manualInvoice, setManualInvoice] = useState<string>('');
-  const [manualTrips, setManualTrips] = useState<string>('1000');
-  const [manualAmount, setManualAmount] = useState<string>('50000');
+  const [manualTrips, setManualTrips] = useState<string>('0');
+  const [manualAmount, setManualAmount] = useState<string>('');
+  const [manualStatus, setManualStatus] = useState<MonthlyBillingRecord['status']>('หักจากวงเงินแล้ว');
   const [manualNotes, setManualNotes] = useState<string>('');
   const [manualError, setManualError] = useState<string>('');
 
@@ -232,8 +323,63 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
     allBillingRows.forEach((r) => {
       if (r.bill.month) set.add(r.bill.month);
     });
-    return Array.from(set);
+    return Array.from(set).sort((a, b) => getMonthSortKey(b) - getMonthSortKey(a));
   }, [allBillingRows]);
+
+  const suggestedMonths = useMemo(
+    () => getSuggestedBillingMonths(availableMonths),
+    [availableMonths]
+  );
+
+  const availableCaretakers = useMemo(() => {
+    const set = new Set<string>();
+    allBillingRows.forEach((r) => {
+      const name = (r.bill.caretakerName || r.hospital.amName || '').trim();
+      if (name) set.add(name);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'th'));
+  }, [allBillingRows]);
+
+  // Month-by-month cumulative breakdown (ignores month filter so user can switch rounds easily)
+  const monthlySummaries = useMemo(() => {
+    const map = new Map<
+      string,
+      { month: string; activeCount: number; cancelledCount: number; totalAmount: number; totalTrips: number }
+    >();
+    allBillingRows.forEach(({ bill }) => {
+      const key = (bill.month || 'ไม่ระบุรอบบิล').trim();
+      const entry = map.get(key) || {
+        month: key,
+        activeCount: 0,
+        cancelledCount: 0,
+        totalAmount: 0,
+        totalTrips: 0,
+      };
+      if (bill.status === 'ยกเลิก') {
+        entry.cancelledCount++;
+      } else {
+        entry.activeCount++;
+        entry.totalAmount += bill.amount || 0;
+        entry.totalTrips += bill.tripsCount || 0;
+      }
+      map.set(key, entry);
+    });
+    return Array.from(map.values()).sort(
+      (a, b) => getMonthSortKey(b.month) - getMonthSortKey(a.month)
+    );
+  }, [allBillingRows]);
+
+  const allMonthsGrandTotal = useMemo(() => {
+    return monthlySummaries.reduce(
+      (acc, m) => {
+        acc.activeCount += m.activeCount;
+        acc.totalAmount += m.totalAmount;
+        acc.totalTrips += m.totalTrips;
+        return acc;
+      },
+      { activeCount: 0, totalAmount: 0, totalTrips: 0 }
+    );
+  }, [monthlySummaries]);
 
   const filteredBillingRows = useMemo(() => {
     return allBillingRows.filter(({ bill, hospital }) => {
@@ -241,21 +387,44 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
       const isMonthly = hospital.contractBillingType === 'monthly_billing';
       if (billingContractKind === 'annual' && isMonthly) return false;
       if (billingContractKind === 'monthly' && !isMonthly) return false;
-      if (billingMonthFilter !== 'all' && bill.month !== billingMonthFilter) return false;
+      if (billingMonthFilter !== 'all' && (bill.month || 'ไม่ระบุรอบบิล').trim() !== billingMonthFilter)
+        return false;
+
+      const caretaker = (bill.caretakerName || hospital.amName || '').trim();
+      if (billingCaretakerFilter !== 'all' && caretaker !== billingCaretakerFilter) return false;
+
+      if (billingStatusFilter === 'active' && bill.status === 'ยกเลิก') return false;
+      if (
+        billingStatusFilter !== 'all' &&
+        billingStatusFilter !== 'active' &&
+        bill.status !== billingStatusFilter
+      )
+        return false;
 
       if (billingSearch.trim()) {
         const q = billingSearch.toLowerCase().trim();
+        const cusId = (bill.cusId || hospital.cusCode || '').toLowerCase();
         const match =
           bill.invoiceNumber.toLowerCase().includes(q) ||
           bill.month.toLowerCase().includes(q) ||
           hospital.name.toLowerCase().includes(q) ||
           hospital.hcode.toLowerCase().includes(q) ||
+          cusId.includes(q) ||
+          caretaker.toLowerCase().includes(q) ||
           hospital.contractNumber.toLowerCase().includes(q);
         if (!match) return false;
       }
       return true;
     });
-  }, [allBillingRows, billingSource, billingContractKind, billingMonthFilter, billingSearch]);
+  }, [
+    allBillingRows,
+    billingSource,
+    billingContractKind,
+    billingMonthFilter,
+    billingCaretakerFilter,
+    billingStatusFilter,
+    billingSearch,
+  ]);
 
   const filteredBillingTotals = useMemo(() => {
     return filteredBillingRows.reduce(
@@ -277,15 +446,46 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
     safeBillingPage * billingPageSize
   );
 
-  // Open Manual Billing Modal
-  const openManualBillingModal = (preselectHospital?: HospitalContract) => {
+  // Open Add Billing Modal
+  const openManualBillingModal = (preselectHospital?: HospitalContract, preselectMonth?: string) => {
     const target = preselectHospital || scopedHospitals[0];
+    setEditingTarget(null);
     setManualHospitalId(target?.id || '');
     setManualHospitalSearch('');
-    setManualInvoice(`INV-${new Date().toISOString().slice(2, 7).replace('-', '')}-${String(Math.floor(1000 + Math.random() * 9000))}`);
-    setManualAmount('50000');
-    setManualTrips('1000');
+    setManualCusId(target?.cusCode || '');
+    setManualCaretaker(target?.amName || '');
+    setManualMonth(
+      preselectMonth ||
+        (billingMonthFilter !== 'all' ? billingMonthFilter : getCurrentThaiMonthLabel())
+    );
+    setManualDate(new Date().toISOString().slice(0, 10));
+    setManualInvoice(
+      `INV-${new Date().toISOString().slice(2, 7).replace('-', '')}-${String(
+        Math.floor(1000 + Math.random() * 9000)
+      )}`
+    );
+    setManualAmount('');
+    setManualTrips('0');
+    setManualStatus('หักจากวงเงินแล้ว');
     setManualNotes('');
+    setManualError('');
+    setManualModalOpen(true);
+  };
+
+  // Open Retroactive Edit Billing Modal
+  const openEditBillingModal = (hospital: HospitalContract, bill: MonthlyBillingRecord) => {
+    setEditingTarget({ hospital, bill });
+    setManualHospitalId(hospital.id);
+    setManualHospitalSearch('');
+    setManualCusId(bill.cusId ?? hospital.cusCode ?? '');
+    setManualCaretaker(bill.caretakerName ?? hospital.amName ?? '');
+    setManualMonth(bill.month || getCurrentThaiMonthLabel());
+    setManualDate(bill.billingDate || new Date().toISOString().slice(0, 10));
+    setManualInvoice(bill.invoiceNumber || '');
+    setManualTrips(String(bill.tripsCount ?? 0));
+    setManualAmount(String(bill.amount ?? 0));
+    setManualStatus(bill.status || 'หักจากวงเงินแล้ว');
+    setManualNotes(bill.notes || '');
     setManualError('');
     setManualModalOpen(true);
   };
@@ -298,15 +498,25 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
         (h) =>
           h.name.toLowerCase().includes(q) ||
           h.hcode.toLowerCase().includes(q) ||
+          (h.cusCode || '').toLowerCase().includes(q) ||
           h.contractNumber.toLowerCase().includes(q)
       )
       .slice(0, 60);
   }, [scopedHospitals, manualHospitalSearch]);
 
   const selectedManualHospital = useMemo(
-    () => scopedHospitals.find((h) => h.id === manualHospitalId) || null,
-    [scopedHospitals, manualHospitalId]
+    () => editingTarget?.hospital || scopedHospitals.find((h) => h.id === manualHospitalId) || null,
+    [editingTarget, scopedHospitals, manualHospitalId]
   );
+
+  const handleSelectManualHospital = (nextId: string) => {
+    setManualHospitalId(nextId);
+    const nextHosp = scopedHospitals.find((h) => h.id === nextId);
+    if (nextHosp && !editingTarget) {
+      setManualCusId(nextHosp.cusCode || '');
+      setManualCaretaker(nextHosp.amName || '');
+    }
+  };
 
   const handleSaveManualBilling = (e: React.FormEvent) => {
     e.preventDefault();
@@ -316,24 +526,152 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
     }
     const inv = manualInvoice.trim();
     if (!inv) {
-      setManualError('กรุณาระบุเลขที่ใบแจ้งหนี้ (Invoice)');
-      return;
-    }
-    if (selectedManualHospital.monthlyBillings?.some((b) => b.invoiceNumber === inv)) {
-      setManualError(`เลขที่ใบแจ้งหนี้ ${inv} มีในระบบแล้ว`);
+      setManualError('กรุณาระบุเลข Invoice');
       return;
     }
     const amountNum = Number(manualAmount);
-    const tripsNum = Math.max(0, Number(manualTrips) || 0);
-    if (!Number.isFinite(amountNum) || amountNum <= 0) {
-      setManualError('กรุณาระบุยอดวางบิลที่มากกว่า 0 บาท');
+    const tripsNum = Math.max(0, Math.round(Number(manualTrips) || 0));
+    if (!Number.isFinite(amountNum) || amountNum < 0) {
+      setManualError('กรุณาระบุจำนวนเงินรวมที่ถูกต้อง (0 ขึ้นไป)');
+      return;
+    }
+    if (!editingTarget && amountNum <= 0) {
+      setManualError('กรุณาระบุจำนวนเงินรวมที่มากกว่า 0 บาท');
+      return;
+    }
+
+    const monthLabel = manualMonth.trim() || getCurrentThaiMonthLabel();
+    const cusIdTrimmed = manualCusId.trim() || undefined;
+    const caretakerTrimmed = manualCaretaker.trim() || undefined;
+    const notesTrimmed = manualNotes.trim() || undefined;
+    const nowLabel = new Date().toLocaleString('th-TH');
+    const editorLabel = `${currentRole.badge} (${currentRole.name})`;
+
+    // Duplicate invoice check (exclude current record when editing)
+    const duplicate = selectedManualHospital.monthlyBillings?.some(
+      (b) =>
+        b.invoiceNumber === inv &&
+        b.status !== 'ยกเลิก' &&
+        (!editingTarget || b.id !== editingTarget.bill.id)
+    );
+    if (duplicate && manualStatus !== 'ยกเลิก') {
+      setManualError(`เลข Invoice ${inv} มีอยู่ในระบบแล้วสำหรับโรงพยาบาลนี้`);
       return;
     }
 
     const isMonthly = selectedManualHospital.contractBillingType === 'monthly_billing';
+
+    if (editingTarget) {
+      // --- RETROACTIVE EDIT MODE ---
+      const oldBill = editingTarget.bill;
+      const oldEffective = oldBill.status === 'ยกเลิก' ? 0 : oldBill.amount || 0;
+      const newEffective = manualStatus === 'ยกเลิก' ? 0 : amountNum;
+      const delta = newEffective - oldEffective;
+
+      const updatedBill: MonthlyBillingRecord = {
+        ...oldBill,
+        month: monthLabel,
+        cusId: cusIdTrimmed,
+        invoiceNumber: inv,
+        billingDate: manualDate,
+        caretakerName: caretakerTrimmed,
+        amount: amountNum,
+        tripsCount: tripsNum,
+        status: manualStatus,
+        notes: notesTrimmed,
+        updatedAt: nowLabel,
+        updatedBy: editorLabel,
+      };
+
+      const nextBillings = (selectedManualHospital.monthlyBillings || []).map((b) =>
+        b.id === oldBill.id ? updatedBill : b
+      );
+
+      const nextSpentAnnual = Math.max(0, (selectedManualHospital.spentBudget || 0) + delta);
+      const nextRemainingAnnual = isMonthly
+        ? 0
+        : (selectedManualHospital.totalBudget || 0) - nextSpentAnnual;
+      const nextSpentPctAnnual =
+        !isMonthly && selectedManualHospital.totalBudget > 0
+          ? Math.round((nextSpentAnnual / selectedManualHospital.totalBudget) * 1000) / 10
+          : 0;
+
+      const diffParts: string[] = [];
+      if (oldBill.month !== monthLabel) diffParts.push(`รอบบิล: ${oldBill.month} → ${monthLabel}`);
+      if (oldBill.invoiceNumber !== inv)
+        diffParts.push(`Invoice: ${oldBill.invoiceNumber} → ${inv}`);
+      if ((oldBill.amount || 0) !== amountNum)
+        diffParts.push(
+          `จำนวนเงินรวม: ${(oldBill.amount || 0).toLocaleString()} → ${amountNum.toLocaleString()} บาท`
+        );
+      if ((oldBill.caretakerName || selectedManualHospital.amName || '') !== (caretakerTrimmed || ''))
+        diffParts.push(
+          `ผู้ดูแล: ${oldBill.caretakerName || selectedManualHospital.amName || '-'} → ${caretakerTrimmed || '-'}`
+        );
+      if (oldBill.status !== manualStatus)
+        diffParts.push(`สถานะ: ${oldBill.status} → ${manualStatus}`);
+      if ((oldBill.cusId || selectedManualHospital.cusCode || '') !== (cusIdTrimmed || ''))
+        diffParts.push(
+          `Cus ID: ${oldBill.cusId || selectedManualHospital.cusCode || '-'} → ${cusIdTrimmed || '-'}`
+        );
+
+      const auditEntry: AuditLogEntry = {
+        id: `audit-edit-bill-${Date.now()}`,
+        timestamp: nowLabel,
+        editorName: currentRole.name,
+        editorRole: currentRole.badge,
+        action: 'แก้ไขข้อมูลวางบิลย้อนหลัง',
+        changesSummary:
+          diffParts.length > 0
+            ? `แก้ไขบิล ${inv} (${selectedManualHospital.name}) · ${diffParts.join(' | ')}`
+            : `ปรับปรุงรายละเอียดบิล ${inv} (${selectedManualHospital.name})`,
+        details:
+          !isMonthly && delta !== 0
+            ? {
+                billingDeduction: {
+                  oldVal: selectedManualHospital.remainingBudget,
+                  newVal: nextRemainingAnnual,
+                },
+              }
+            : undefined,
+      };
+
+      const updatedHospital = enrichHospitalAnalytics(
+        {
+          ...selectedManualHospital,
+          spentBudget: isMonthly ? selectedManualHospital.spentBudget : nextSpentAnnual,
+          remainingBudget: isMonthly ? 0 : nextRemainingAnnual,
+          spentPercent: isMonthly ? 0 : nextSpentPctAnnual,
+          statusRisk: isMonthly
+            ? selectedManualHospital.statusRisk
+            : nextRemainingAnnual < 0
+            ? 'over_budget'
+            : nextSpentPctAnnual >= 90
+            ? 'critical'
+            : nextSpentPctAnnual >= 80
+            ? 'warning'
+            : 'normal',
+          monthlyBillings: nextBillings,
+          auditLogs: [auditEntry, ...(selectedManualHospital.auditLogs || [])],
+          lastUpdated: 'เพิ่งอัปเดตเมื่อสักครู่',
+        },
+        0
+      );
+
+      onApplyBillingRecord(
+        updatedHospital,
+        `แก้ไขรายการวางบิล ${inv} (${selectedManualHospital.name}) เรียบร้อยแล้ว`
+      );
+      setManualModalOpen(false);
+      setEditingTarget(null);
+      return;
+    }
+
+    // --- ADD NEW BILLING MODE ---
+    const effectiveAdd = manualStatus === 'ยกเลิก' ? 0 : amountNum;
     const newSpent = isMonthly
       ? selectedManualHospital.spentBudget
-      : selectedManualHospital.spentBudget + amountNum;
+      : selectedManualHospital.spentBudget + effectiveAdd;
     const newRemaining = isMonthly
       ? selectedManualHospital.remainingBudget
       : selectedManualHospital.totalBudget - newSpent;
@@ -344,21 +682,23 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
 
     const newRecord: MonthlyBillingRecord = {
       id: `bill-manual-${Date.now()}`,
-      month: manualMonth.trim() || 'ไม่ระบุรอบบิล',
+      month: monthLabel,
+      cusId: cusIdTrimmed,
       invoiceNumber: inv,
       billingDate: manualDate,
+      caretakerName: caretakerTrimmed,
       amount: amountNum,
       tripsCount: tripsNum,
-      status: 'หักจากวงเงินแล้ว',
+      status: manualStatus,
       source: 'manual',
-      deductedAt: new Date().toLocaleString('th-TH'),
-      deductedBy: `${currentRole.badge} (${currentRole.name})`,
-      notes: manualNotes.trim() || undefined,
+      deductedAt: nowLabel,
+      deductedBy: editorLabel,
+      notes: notesTrimmed,
     };
 
     const auditEntry: AuditLogEntry = {
       id: `audit-manual-bill-${Date.now()}`,
-      timestamp: new Date().toLocaleString('th-TH'),
+      timestamp: nowLabel,
       editorName: currentRole.name,
       editorRole: currentRole.badge,
       action: 'ตัดยอดวางบิลรายเดือน',
@@ -378,7 +718,7 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
     const updatedHospital = enrichHospitalAnalytics(
       {
         ...selectedManualHospital,
-        spentBudget: isMonthly ? selectedManualHospital.spentBudget + amountNum : newSpent,
+        spentBudget: isMonthly ? selectedManualHospital.spentBudget + effectiveAdd : newSpent,
         remainingBudget: newRemaining,
         spentPercent: newSpentPercent,
         statusRisk: isMonthly
@@ -404,6 +744,99 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
     setManualModalOpen(false);
   };
 
+  // Download Excel Billing Template matching exact 7 columns requested
+  const handleDownloadBillingTemplate = () => {
+    const now = new Date();
+    const todayIso = now.toISOString().slice(0, 10);
+    const activePeriod =
+      billingMonthFilter !== 'all'
+        ? splitServiceMonthYear(billingMonthFilter)
+        : { monthName: THAI_MONTHS[now.getMonth()], year: String(now.getFullYear() + 543) };
+    const invPrefix = `INV-${todayIso.slice(2, 7).replace('-', '')}`;
+
+    const rows =
+      scopedHospitals.length > 0
+        ? scopedHospitals.map((h, idx) => ({
+            Hcode: h.hcode,
+            'Cus ID': h.cusCode || '',
+            รายชื่อโรงพยาบาล: h.name,
+            'เลข Invoice': `${invPrefix}-${String(idx + 1).padStart(4, '0')}`,
+            จำนวนเงินรวม: 0,
+            'รอบบริการ(เดือน)': activePeriod.monthName,
+            ปี: Number(activePeriod.year) || now.getFullYear() + 543,
+          }))
+        : [
+            {
+              Hcode: '',
+              'Cus ID': '',
+              รายชื่อโรงพยาบาล: '',
+              'เลข Invoice': `${invPrefix}-0001`,
+              จำนวนเงินรวม: 0,
+              'รอบบริการ(เดือน)': activePeriod.monthName,
+              ปี: Number(activePeriod.year) || now.getFullYear() + 543,
+            },
+          ];
+
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws['!cols'] = [
+      { wch: 12 },
+      { wch: 14 },
+      { wch: 32 },
+      { wch: 20 },
+      { wch: 16 },
+      { wch: 18 },
+      { wch: 10 },
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'เทมเพลตการวางบิล');
+    XLSX.writeFile(wb, `HealthRider_Billing_Template_${todayIso}.xlsx`);
+  };
+
+  // Excel Export for Billing Table (exact 7 template columns first + extra info)
+  const handleExportBillingExcel = () => {
+    const rows = filteredBillingRows.map(({ bill, hospital }) => {
+      const { monthName, year } = splitServiceMonthYear(bill.month);
+      return {
+        Hcode: hospital.hcode,
+        'Cus ID': bill.cusId || hospital.cusCode || '',
+        รายชื่อโรงพยาบาล: hospital.name,
+        'เลข Invoice': bill.invoiceNumber,
+        จำนวนเงินรวม: bill.amount,
+        'รอบบริการ(เดือน)': monthName,
+        ปี: year,
+        ผู้ดูแล: bill.caretakerName || hospital.amName || '',
+        วันที่วางบิล: bill.billingDate,
+        'จำนวน Transaction': bill.tripsCount,
+        สถานะ: bill.status,
+        แก้ไขล่าสุด: bill.updatedAt || bill.deductedAt || '',
+        ผู้บันทึกหรือแก้ไข: bill.updatedBy || bill.deductedBy || '',
+        หมายเหตุ: bill.notes || '',
+      };
+    });
+
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws['!cols'] = [
+      { wch: 12 },
+      { wch: 14 },
+      { wch: 32 },
+      { wch: 20 },
+      { wch: 16 },
+      { wch: 18 },
+      { wch: 10 },
+      { wch: 18 },
+      { wch: 14 },
+      { wch: 16 },
+      { wch: 16 },
+      { wch: 20 },
+      { wch: 24 },
+      { wch: 24 },
+    ];
+    const wb = XLSX.utils.book_new();
+    const safeMonth = billingMonthFilter === 'all' ? 'AllMonths' : billingMonthFilter.replace(/\s+/g, '_');
+    XLSX.utils.book_append_sheet(wb, ws, 'ตารางวางบิลรายเดือน');
+    XLSX.writeFile(wb, `Monthly_Billing_${safeMonth}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
+
   // CSV Export (Context-aware per active tab)
   const handleExportCSV = () => {
     let csv = '\uFEFF';
@@ -422,16 +855,16 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
         },${isMonthly ? 0 : h.spentPercent},${isMonthly ? 0 : h.estimatedRunoutDays}\n`;
       });
     } else {
-      csv += 'รอบบิล,วันที่วางบิล,เลขที่ใบแจ้งหนี้,H-Code,โรงพยาบาล,ภูมิภาค,รูปแบบสัญญา,จำนวน Transaction,ยอดวางบิล(บาท),แหล่งที่มา,ผู้บันทึก,สถานะ\n';
+      csv += 'Hcode,Cus ID,รายชื่อโรงพยาบาล,เลข Invoice,จำนวนเงินรวม,รอบบริการ(เดือน),ปี,ผู้ดูแล,วันที่วางบิล,จำนวน Transaction,สถานะ,แก้ไขล่าสุด,ผู้บันทึก/แก้ไข,หมายเหตุ\n';
       filteredBillingRows.forEach(({ bill, hospital }) => {
-        const isMonthly = hospital.contractBillingType === 'monthly_billing';
-        csv += `"${bill.month}","${bill.billingDate}","${bill.invoiceNumber}","${hospital.hcode}","${
-          hospital.name
-        }","${hospital.region}","${isMonthly ? 'รายเดือน' : 'หักวงเงินรายปี'}",${
-          bill.tripsCount
-        },${bill.amount},"${bill.source === 'google_sheet' ? 'Google Sheet' : 'บันทึกตรง'}","${
-          bill.deductedBy || '-'
-        }","${bill.status}"\n`;
+        const { monthName, year } = splitServiceMonthYear(bill.month);
+        csv += `"${hospital.hcode}","${bill.cusId || hospital.cusCode || ''}","${hospital.name}","${
+          bill.invoiceNumber
+        }",${bill.amount},"${monthName}","${year}","${
+          bill.caretakerName || hospital.amName || ''
+        }","${bill.billingDate}",${bill.tripsCount},"${bill.status}","${
+          bill.updatedAt || bill.deductedAt || ''
+        }","${bill.updatedBy || bill.deductedBy || '-'}","${(bill.notes || '').replace(/"/g, '""')}"\n`;
       });
     }
 
@@ -441,7 +874,7 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
     a.href = url;
     a.setAttribute(
       'download',
-      `${activeTab === 'budget' ? 'Budget_Usage_Remaining' : 'Billing_Ledger'}_${new Date()
+      `${activeTab === 'budget' ? 'Budget_Usage_Remaining' : 'Monthly_Billing_Ledger'}_${new Date()
         .toISOString()
         .slice(0, 10)}.csv`
     );
@@ -470,19 +903,19 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
           <button
             type="button"
             onClick={onOpenGoogleSheetsSync}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 shadow-xs"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span>ซิงค์ Google Sheet ตัดยอด</span>
+            <span>นำเข้าไฟล์ Excel วางบิล</span>
           </button>
 
           <button
             type="button"
             onClick={() => openManualBillingModal()}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-teal-50 text-teal-800 border border-teal-300 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>บันทึกวางบิลตรง</span>
+            <span>เพิ่มรายรายการ (แมนนวล)</span>
           </button>
 
           <button
@@ -602,7 +1035,7 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
           }`}
         >
           <Receipt className="w-4 h-4 shrink-0" />
-          <span>2. รายการวางบิล &amp; ตัดยอด (Invoice)</span>
+          <span>2. ตารางวางบิลรายเดือน (สะสม &amp; แก้ไขได้)</span>
           <span
             className={`text-[11px] px-1.5 py-0.2 rounded font-mono tabular-nums ${
               activeTab === 'billing' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'
@@ -932,10 +1365,110 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
       )}
 
       {/* ===================================================================
-          PART 2: รายการวางบิล & ตัดยอด (Invoice Ledger)
+          PART 2: ตารางวางบิลรายเดือน (สะสม & แก้ไขย้อนหลังได้)
           =================================================================== */}
       {activeTab === 'billing' && (
         <div className="space-y-4">
+          {/* Cumulative Month-by-Month Summary Strip */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-teal-700" />
+                <h3 className="text-xs font-bold text-slate-900">
+                  สรุปยอดวางบิลสะสมแยกตามเดือน (กดเลือกเดือนเพื่อดูหรือแก้ไขย้อนหลัง)
+                </h3>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={handleDownloadBillingTemplate}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold"
+                >
+                  <Download className="w-3.5 h-3.5 text-teal-700" />
+                  <span>ดาวน์โหลดเทมเพลต (.xlsx)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportBillingExcel}
+                  disabled={filteredBillingRows.length === 0}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 text-[11px] font-semibold"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>ส่งออก Excel (.xlsx)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openManualBillingModal()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-[11px] font-semibold"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>
+                    {billingMonthFilter === 'all'
+                      ? 'เพิ่มบิลใหม่'
+                      : `เพิ่มบิล (${billingMonthFilter})`}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setBillingMonthFilter('all');
+                  setBillingPage(1);
+                }}
+                className={`shrink-0 min-w-[168px] text-left rounded-lg border p-3 transition-colors ${
+                  billingMonthFilter === 'all'
+                    ? 'bg-teal-700 border-teal-700 text-white'
+                    : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
+                }`}
+              >
+                <div className="text-[11px] font-semibold opacity-90">ทุกเดือน (ยอดสะสมรวม)</div>
+                <div className="text-sm font-bold font-mono tabular-nums mt-1">
+                  {formatTHB(allMonthsGrandTotal.totalAmount)}
+                </div>
+                <div className="text-[10px] opacity-80 mt-0.5 tabular-nums">
+                  {allMonthsGrandTotal.activeCount.toLocaleString()} รายการ · {monthlySummaries.length} รอบเดือน
+                </div>
+              </button>
+
+              {monthlySummaries.map((ms) => {
+                const isSelected = billingMonthFilter === ms.month;
+                return (
+                  <button
+                    key={ms.month}
+                    type="button"
+                    onClick={() => {
+                      setBillingMonthFilter(ms.month);
+                      setBillingPage(1);
+                    }}
+                    className={`shrink-0 min-w-[152px] text-left rounded-lg border p-3 transition-colors ${
+                      isSelected
+                        ? 'bg-teal-50 border-teal-600 text-teal-950 ring-1 ring-teal-500'
+                        : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="text-[11px] font-bold truncate">{ms.month}</div>
+                    <div className="text-sm font-bold font-mono tabular-nums text-emerald-700 mt-1">
+                      {formatTHB(ms.totalAmount)}
+                    </div>
+                    <div className="text-[10px] text-slate-500 mt-0.5 tabular-nums">
+                      {ms.activeCount.toLocaleString()} บิล
+                      {ms.cancelledCount > 0 ? ` (ยกเลิก ${ms.cancelledCount})` : ''}
+                    </div>
+                  </button>
+                );
+              })}
+
+              {monthlySummaries.length === 0 && (
+                <div className="flex items-center px-3 text-xs text-slate-400">
+                  ยังไม่มีรอบบิลที่บันทึก กด &ldquo;นำเข้าไฟล์ Excel วางบิล&rdquo; เพื่ออัปโหลดทีเดียว 500+ โรงพยาบาล
+                </div>
+              )}
+            </div>
+          </div>
+
           {/* Filter Bar */}
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 text-xs">
@@ -948,7 +1481,7 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
                     setBillingSearch(e.target.value);
                     setBillingPage(1);
                   }}
-                  placeholder="ค้นหาเลข Invoice, ชื่อ รพ., H-Code..."
+                  placeholder="ค้นหา Hcode, Cus ID, รายชื่อ รพ., เลข Invoice, ผู้ดูแล..."
                   className="w-full pl-8 pr-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs focus:outline-teal-600 focus:bg-white"
                 />
               </div>
@@ -961,7 +1494,7 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
                 }}
                 className="p-2 bg-slate-50 border border-slate-300 rounded-lg font-medium text-slate-800 focus:outline-teal-600"
               >
-                <option value="all">ทุกรอบบิล</option>
+                <option value="all">ทุกเดือน (สะสม)</option>
                 {availableMonths.map((m) => (
                   <option key={m} value={m}>
                     {m}
@@ -970,29 +1503,36 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
               </select>
 
               <select
-                value={billingContractKind}
+                value={billingCaretakerFilter}
                 onChange={(e) => {
-                  setBillingContractKind(e.target.value as 'all' | 'annual' | 'monthly');
+                  setBillingCaretakerFilter(e.target.value);
                   setBillingPage(1);
                 }}
                 className="p-2 bg-slate-50 border border-slate-300 rounded-lg font-medium text-slate-800 focus:outline-teal-600"
               >
-                <option value="all">ทุกประเภทสัญญา</option>
-                <option value="annual">หักวงเงินรายปี</option>
-                <option value="monthly">บิลรายเดือน</option>
+                <option value="all">ผู้ดูแลทั้งหมด</option>
+                {availableCaretakers.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
               </select>
 
               <select
-                value={billingSource}
+                value={billingStatusFilter}
                 onChange={(e) => {
-                  setBillingSource(e.target.value as 'all' | 'google_sheet' | 'manual');
+                  setBillingStatusFilter(
+                    e.target.value as 'all' | 'active' | 'หักจากวงเงินแล้ว' | 'รอตัดวงเงิน' | 'ยกเลิก'
+                  );
                   setBillingPage(1);
                 }}
                 className="p-2 bg-slate-50 border border-slate-300 rounded-lg font-medium text-slate-800 focus:outline-teal-600"
               >
-                <option value="all">ทุกแหล่งที่มา</option>
-                <option value="google_sheet">Google Sheet</option>
-                <option value="manual">บันทึกตรง</option>
+                <option value="all">ทุกสถานะ (รวมยกเลิก)</option>
+                <option value="active">เฉพาะรายการใช้งาน</option>
+                <option value="หักจากวงเงินแล้ว">หักจากวงเงินแล้ว</option>
+                <option value="รอตัดวงเงิน">รอตัดวงเงิน</option>
+                <option value="ยกเลิก">ยกเลิก</option>
               </select>
 
               <button
@@ -1000,6 +1540,8 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
                 onClick={() => {
                   setBillingSearch('');
                   setBillingMonthFilter('all');
+                  setBillingCaretakerFilter('all');
+                  setBillingStatusFilter('all');
                   setBillingContractKind('all');
                   setBillingSource('all');
                   setBillingPage(1);
@@ -1014,22 +1556,41 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
             <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
               <div className="flex items-center gap-3 flex-wrap tabular-nums">
                 <span>
-                  พบ <strong className="text-slate-900 font-mono">{filteredBillingRows.length.toLocaleString()}</strong> บิล
+                  พบ <strong className="text-slate-900 font-mono">{filteredBillingRows.length.toLocaleString()}</strong> รายการ
                 </span>
                 <span>·</span>
                 <span>
-                  ยอดรวม{' '}
+                  จำนวนเงินรวมสุทธิ{' '}
                   <strong className="text-emerald-700 font-mono">
                     {formatTHB(filteredBillingTotals.amount)}
                   </strong>
+                  <span className="text-[11px] text-slate-400 ml-1">(ไม่รวมรายการยกเลิก)</span>
                 </span>
                 <span>·</span>
-                <span>
-                  <strong className="text-slate-900 font-mono">
-                    {filteredBillingTotals.trips.toLocaleString()}
-                  </strong>{' '}
-                  Transaction
-                </span>
+                <select
+                  value={billingContractKind}
+                  onChange={(e) => {
+                    setBillingContractKind(e.target.value as 'all' | 'annual' | 'monthly');
+                    setBillingPage(1);
+                  }}
+                  className="text-[11px] border border-slate-200 rounded px-2 py-0.5 bg-slate-50 text-slate-700"
+                >
+                  <option value="all">ทุกประเภทสัญญา</option>
+                  <option value="annual">หักวงเงินรายปี</option>
+                  <option value="monthly">บิลรายเดือน</option>
+                </select>
+                <select
+                  value={billingSource}
+                  onChange={(e) => {
+                    setBillingSource(e.target.value as 'all' | 'google_sheet' | 'manual');
+                    setBillingPage(1);
+                  }}
+                  className="text-[11px] border border-slate-200 rounded px-2 py-0.5 bg-slate-50 text-slate-700"
+                >
+                  <option value="all">ทุกแหล่งที่มา</option>
+                  <option value="google_sheet">นำเข้า Excel/Sheet</option>
+                  <option value="manual">บันทึกตรง</option>
+                </select>
               </div>
 
               <div className="flex items-center gap-1.5">
@@ -1050,91 +1611,141 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
             </div>
           </div>
 
-          {/* Billing Ledger Table */}
+          {/* 7-Column Monthly Billing Table Matching Template */}
           <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left border-collapse">
                 <thead className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
                   <tr>
-                    <th className="py-3 px-3.5 whitespace-nowrap">รอบบิล / วันที่</th>
-                    <th className="py-3 px-3 whitespace-nowrap">เลขที่ใบแจ้งหนี้</th>
-                    <th className="py-3 px-3 whitespace-nowrap">โรงพยาบาล</th>
-                    <th className="py-3 px-3 text-right whitespace-nowrap">จำนวน Transaction</th>
-                    <th className="py-3 px-3 text-right whitespace-nowrap">ยอดวางบิล</th>
-                    <th className="py-3 px-3 whitespace-nowrap">ผลต่อวงเงิน</th>
-                    <th className="py-3 px-3 whitespace-nowrap">แหล่งที่มา / ผู้บันทึก</th>
+                    <th className="py-3 px-3 whitespace-nowrap">Hcode</th>
+                    <th className="py-3 px-3 whitespace-nowrap">Cus ID</th>
+                    <th className="py-3 px-3 whitespace-nowrap min-w-[220px]">รายชื่อโรงพยาบาล</th>
+                    <th className="py-3 px-3 whitespace-nowrap">เลข Invoice</th>
+                    <th className="py-3 px-3 text-right whitespace-nowrap">จำนวนเงินรวม</th>
+                    <th className="py-3 px-3 text-center whitespace-nowrap">รอบบริการ(เดือน)</th>
+                    <th className="py-3 px-3 text-center whitespace-nowrap">ปี</th>
                     <th className="py-3 px-3 text-center whitespace-nowrap">สถานะ</th>
+                    <th className="py-3 px-3 text-center whitespace-nowrap">จัดการ</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {paginatedBillingRows.length > 0 ? (
                     paginatedBillingRows.map(({ bill, hospital }) => {
-                      const isMonthly = hospital.contractBillingType === 'monthly_billing';
+                      const isCancelled = bill.status === 'ยกเลิก';
+                      const isPending = bill.status === 'รอตัดวงเงิน';
+                      const displayCusId = bill.cusId || hospital.cusCode || '-';
+                      const displayCaretaker = bill.caretakerName || hospital.amName || '-';
+                      const { monthName, year } = splitServiceMonthYear(bill.month);
+
                       return (
                         <tr
                           key={`${hospital.id}-${bill.id}`}
-                          onClick={() => onSelectHospital(hospital)}
-                          className="hover:bg-slate-50 cursor-pointer transition-colors"
+                          className={`transition-colors ${
+                            isCancelled ? 'bg-slate-50/70 opacity-70' : 'hover:bg-slate-50'
+                          }`}
                         >
-                          <td className="py-2.5 px-3.5 whitespace-nowrap">
-                            <div className="font-semibold text-slate-900">{bill.month}</div>
-                            <div className="text-[11px] font-mono text-slate-500">{bill.billingDate}</div>
+                          <td className="py-2.5 px-3 font-mono font-semibold text-slate-800 whitespace-nowrap">
+                            {hospital.hcode}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">
+                            {displayCusId}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <button
+                              type="button"
+                              onClick={() => onSelectHospital(hospital)}
+                              className="font-semibold text-slate-900 hover:text-teal-700 hover:underline text-left"
+                            >
+                              {formatTableHospitalName(hospital.name)}
+                            </button>
+                            <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                              <span>ผู้ดูแล: {displayCaretaker}</span>
+                              <span>·</span>
+                              <span>{getRegionShort(hospital.region)}</span>
+                              {bill.updatedAt && (
+                                <>
+                                  <span>·</span>
+                                  <span
+                                    className="text-amber-700"
+                                    title={`แก้ไขล่าสุดโดย ${bill.updatedBy || '-'}`}
+                                  >
+                                    แก้ไข {bill.updatedAt}
+                                  </span>
+                                </>
+                              )}
+                            </div>
                           </td>
                           <td className="py-2.5 px-3 font-mono font-semibold text-slate-800 whitespace-nowrap">
                             {bill.invoiceNumber}
                           </td>
-                          <td className="py-2.5 px-3">
-                            <div className="font-semibold text-slate-900">{formatTableHospitalName(hospital.name)}</div>
-                            <div className="text-[11px] text-slate-500 font-mono">
-                              H:{hospital.hcode} · {getRegionShort(hospital.region)}
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                            {bill.tripsCount.toLocaleString()}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-emerald-700 whitespace-nowrap">
+                          <td
+                            className={`py-2.5 px-3 text-right font-mono tabular-nums font-bold whitespace-nowrap ${
+                              isCancelled
+                                ? 'text-slate-400 line-through'
+                                : 'text-emerald-700'
+                            }`}
+                          >
                             {formatTHB(bill.amount)}
                           </td>
-                          <td className="py-2.5 px-3 whitespace-nowrap">
-                            <span
-                              className={`px-2 py-0.5 rounded text-[11px] font-semibold border ${
-                                isMonthly
-                                  ? 'bg-blue-50 text-blue-800 border-blue-200'
-                                  : 'bg-teal-50 text-teal-800 border-teal-200'
-                              }`}
-                            >
-                              {isMonthly ? 'บิลรายเดือน' : 'หักวงเงินรายปี'}
-                            </span>
+                          <td className="py-2.5 px-3 text-center font-medium text-teal-800 whitespace-nowrap">
+                            {monthName}
                           </td>
-                          <td className="py-2.5 px-3 whitespace-nowrap">
-                            <div className="font-medium text-slate-800">
-                              {bill.source === 'google_sheet' ? 'Google Sheet' : 'บันทึกตรง'}
-                            </div>
-                            <div className="text-[10px] text-slate-400 truncate max-w-[180px]">
-                              {bill.deductedBy || '-'}
-                            </div>
+                          <td className="py-2.5 px-3 text-center font-mono text-slate-700 whitespace-nowrap">
+                            {year}
                           </td>
                           <td className="py-2.5 px-3 text-center whitespace-nowrap">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                              <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border ${
+                                isCancelled
+                                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                  : isPending
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              }`}
+                            >
+                              {isCancelled ? (
+                                <Ban className="w-3 h-3" />
+                              ) : isPending ? (
+                                <Clock className="w-3 h-3" />
+                              ) : (
+                                <CheckCircle2 className="w-3 h-3" />
+                              )}
                               <span>{bill.status}</span>
                             </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => openEditBillingModal(hospital, bill)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-teal-50 hover:border-teal-400 hover:text-teal-800 text-slate-700 text-[11px] font-semibold transition-colors"
+                              title="แก้ไขข้อมูลวางบิลย้อนหลัง"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>แก้ไข</span>
+                            </button>
                           </td>
                         </tr>
                       );
                     })
                   ) : (
                     <tr>
-                      <td colSpan={8} className="py-12 text-center text-slate-400 text-xs">
+                      <td colSpan={9} className="py-12 text-center text-slate-400 text-xs">
                         <div className="space-y-2">
                           <p>ยังไม่มีรายการวางบิลตามเงื่อนไขที่เลือก</p>
                           <div className="flex items-center justify-center gap-2">
                             <button
                               type="button"
+                              onClick={handleDownloadBillingTemplate}
+                              className="px-3 py-1.5 bg-white border border-slate-300 text-slate-700 rounded-lg text-xs font-semibold"
+                            >
+                              ดาวน์โหลดเทมเพลต (.xlsx)
+                            </button>
+                            <button
+                              type="button"
                               onClick={onOpenGoogleSheetsSync}
                               className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-semibold"
                             >
-                              ซิงค์ Google Sheet
+                              นำเข้า Excel / Google Sheet
                             </button>
                             <button
                               type="button"
@@ -1149,6 +1760,24 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
                     </tr>
                   )}
                 </tbody>
+                {filteredBillingRows.length > 0 && (
+                  <tfoot className="bg-slate-50 border-t-2 border-slate-200">
+                    <tr>
+                      <td
+                        colSpan={4}
+                        className="py-3 px-3 text-right font-bold text-slate-800 text-xs"
+                      >
+                        รวมสะสม{billingMonthFilter === 'all' ? 'ทั้งหมด' : `รอบ ${billingMonthFilter}`} (ไม่รวมรายการยกเลิก)
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums font-bold text-sm text-emerald-800 whitespace-nowrap">
+                        {formatTHB(filteredBillingTotals.amount)}
+                      </td>
+                      <td colSpan={4} className="py-3 px-3 text-center text-[11px] text-slate-500 tabular-nums">
+                        {filteredBillingTotals.trips.toLocaleString()} Trans.
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
           </div>
@@ -1157,7 +1786,7 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
           {filteredBillingRows.length > 0 && (
             <div className="bg-white p-3 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
               <span className="text-slate-600 font-mono tabular-nums">
-                หน้า {safeBillingPage} / {billingTotalPages} (ทั้งหมด {filteredBillingRows.length.toLocaleString()} บิล)
+                หน้า {safeBillingPage} / {billingTotalPages} (ทั้งหมด {filteredBillingRows.length.toLocaleString()} รายการ)
               </span>
               <div className="flex items-center gap-1">
                 <button
@@ -1199,19 +1828,30 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
       )}
 
       {/* ===================================================================
-          MANUAL BILLING & BUDGET DEDUCTION MODAL
+          ADD / RETROACTIVE EDIT MONTHLY BILLING MODAL
           =================================================================== */}
       {manualModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 max-w-lg w-full shadow-2xl overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-xl w-full shadow-2xl overflow-hidden my-4">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Receipt className="w-4 h-4 text-teal-700" />
-                <h3 className="font-bold text-slate-900 text-sm">บันทึกรายการวางบิล &amp; ตัดวงเงิน</h3>
+                {editingTarget ? (
+                  <Pencil className="w-4 h-4 text-amber-600" />
+                ) : (
+                  <Receipt className="w-4 h-4 text-teal-700" />
+                )}
+                <h3 className="font-bold text-slate-900 text-sm">
+                  {editingTarget
+                    ? 'แก้ไขข้อมูลวางบิลย้อนหลัง'
+                    : 'บันทึกรายการวางบิลรายเดือน & ตัดวงเงิน'}
+                </h3>
               </div>
               <button
                 type="button"
-                onClick={() => setManualModalOpen(false)}
+                onClick={() => {
+                  setManualModalOpen(false);
+                  setEditingTarget(null);
+                }}
                 className="p-1 rounded-full hover:bg-slate-100 text-slate-500"
               >
                 <X className="w-4 h-4" />
@@ -1226,34 +1866,61 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
                 </div>
               )}
 
-              <div className="space-y-1.5">
-                <label className="font-semibold text-slate-700 block">ค้นหาและเลือกโรงพยาบาล</label>
-                <input
-                  type="text"
-                  value={manualHospitalSearch}
-                  onChange={(e) => setManualHospitalSearch(e.target.value)}
-                  placeholder="พิมพ์ชื่อ รพ. หรือ H-Code เพื่อกรองรายการ..."
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-teal-600 focus:bg-white"
-                />
-                <select
-                  value={manualHospitalId}
-                  onChange={(e) => setManualHospitalId(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-medium text-slate-900 focus:outline-teal-600"
-                >
-                  {manualCandidateHospitals.map((h) => (
-                    <option key={h.id} value={h.id}>
-                      [{h.hcode}] {h.name} ({h.contractBillingType === 'monthly_billing' ? 'รายเดือน' : `คงเหลือ ${h.remainingBudget.toLocaleString()} บ.`})
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {!editingTarget ? (
+                <div className="space-y-1.5">
+                  <label className="font-semibold text-slate-700 block">
+                    ค้นหาและเลือกโรงพยาบาล (Hcode / รายชื่อโรงพยาบาล)
+                  </label>
+                  <input
+                    type="text"
+                    value={manualHospitalSearch}
+                    onChange={(e) => setManualHospitalSearch(e.target.value)}
+                    placeholder="พิมพ์ชื่อ รพ., Hcode หรือ Cus ID เพื่อกรองรายการ..."
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg focus:outline-teal-600 focus:bg-white"
+                  />
+                  <select
+                    value={manualHospitalId}
+                    onChange={(e) => handleSelectManualHospital(e.target.value)}
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-medium text-slate-900 focus:outline-teal-600"
+                  >
+                    {manualCandidateHospitals.map((h) => (
+                      <option key={h.id} value={h.id}>
+                        [{h.hcode}] {h.name} (
+                        {h.contractBillingType === 'monthly_billing'
+                          ? 'รายเดือน'
+                          : `คงเหลือ ${h.remainingBudget.toLocaleString()} บ.`}
+                        )
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="p-3 rounded-lg bg-amber-50/70 border border-amber-200 flex items-start justify-between gap-3">
+                  <div>
+                    <div className="text-[11px] text-amber-800 font-semibold">
+                      โรงพยาบาลที่แก้ไข (Hcode: <span className="font-mono">{editingTarget.hospital.hcode}</span>)
+                    </div>
+                    <div className="text-sm font-bold text-slate-900 mt-0.5">
+                      {editingTarget.hospital.name}
+                    </div>
+                    {(editingTarget.bill.updatedAt || editingTarget.bill.deductedAt) && (
+                      <div className="text-[10px] text-slate-600 mt-1">
+                        บันทึกล่าสุด: {editingTarget.bill.updatedAt || editingTarget.bill.deductedAt} โดย{' '}
+                        {editingTarget.bill.updatedBy || editingTarget.bill.deductedBy || '-'}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {selectedManualHospital && (
                 <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 grid grid-cols-3 gap-2 text-center">
                   <div>
                     <span className="text-[10px] text-slate-500 block">รูปแบบสัญญา</span>
                     <strong className="text-slate-900">
-                      {selectedManualHospital.contractBillingType === 'monthly_billing' ? 'รายเดือน' : 'รายปี'}
+                      {selectedManualHospital.contractBillingType === 'monthly_billing'
+                        ? 'รายเดือน'
+                        : 'รายปี'}
                     </strong>
                   </div>
                   <div>
@@ -1265,7 +1932,9 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
                     </strong>
                   </div>
                   <div>
-                    <span className="text-[10px] text-slate-500 block">คงเหลือปัจจุบัน</span>
+                    <span className="text-[10px] text-slate-500 block">
+                      {editingTarget ? 'ยอดคงเหลือเดิม' : 'คงเหลือปัจจุบัน'}
+                    </span>
                     <strong className="font-mono tabular-nums text-emerald-700">
                       {selectedManualHospital.contractBillingType === 'monthly_billing'
                         ? '-'
@@ -1275,9 +1944,29 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">เลขที่ใบแจ้งหนี้ (Invoice)</label>
+                  <label className="font-semibold text-slate-700 block mb-1">Cus ID</label>
+                  <input
+                    type="text"
+                    value={manualCusId}
+                    onChange={(e) => setManualCusId(e.target.value)}
+                    placeholder="เช่น CUS-00123"
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-mono focus:outline-teal-600"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">ผู้ดูแล</label>
+                  <input
+                    type="text"
+                    value={manualCaretaker}
+                    onChange={(e) => setManualCaretaker(e.target.value)}
+                    placeholder="ชื่อผู้ดูแล / AM"
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg focus:outline-teal-600"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">เลข Invoice</label>
                   <input
                     type="text"
                     value={manualInvoice}
@@ -1287,14 +1976,21 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
                   />
                 </div>
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">รอบบิล</label>
+                  <label className="font-semibold text-slate-700 block mb-1">รอบเดือน</label>
                   <input
                     type="text"
+                    list="billing-month-suggestions"
                     value={manualMonth}
                     onChange={(e) => setManualMonth(e.target.value)}
+                    placeholder="เช่น ธันวาคม 2569"
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg focus:outline-teal-600"
                     required
                   />
+                  <datalist id="billing-month-suggestions">
+                    {suggestedMonths.map((m) => (
+                      <option key={m} value={m} />
+                    ))}
+                  </datalist>
                 </div>
                 <div>
                   <label className="font-semibold text-slate-700 block mb-1">วันที่วางบิล</label>
@@ -1307,7 +2003,37 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
                   />
                 </div>
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">จำนวน Transaction</label>
+                  <label className="font-semibold text-slate-700 block mb-1">สถานะ</label>
+                  <select
+                    value={manualStatus}
+                    onChange={(e) =>
+                      setManualStatus(e.target.value as MonthlyBillingRecord['status'])
+                    }
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-medium text-slate-900 focus:outline-teal-600"
+                  >
+                    <option value="หักจากวงเงินแล้ว">หักจากวงเงินแล้ว</option>
+                    <option value="รอตัดวงเงิน">รอตัดวงเงิน</option>
+                    <option value="ยกเลิก">ยกเลิก (ไม่รวมในยอดสะสม)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    จำนวนเงินรวม (บาท)
+                  </label>
+                  <input
+                    type="number"
+                    min={editingTarget ? 0 : 1}
+                    step="any"
+                    value={manualAmount}
+                    onChange={(e) => setManualAmount(e.target.value)}
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-mono font-bold text-slate-900 focus:outline-teal-600"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    จำนวน Transaction
+                  </label>
                   <input
                     type="number"
                     min={0}
@@ -1318,18 +2044,29 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
                 </div>
               </div>
 
-              <div>
-                <label className="font-semibold text-slate-700 block mb-1">ยอดเงินวางบิล (บาท)</label>
-                <input
-                  type="number"
-                  min={1}
-                  step="any"
-                  value={manualAmount}
-                  onChange={(e) => setManualAmount(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-mono font-bold text-slate-900 focus:outline-teal-600"
-                  required
-                />
-              </div>
+              {editingTarget && selectedManualHospital && (() => {
+                const oldEff =
+                  editingTarget.bill.status === 'ยกเลิก' ? 0 : editingTarget.bill.amount || 0;
+                const newVal = Number(manualAmount) || 0;
+                const newEff = manualStatus === 'ยกเลิก' ? 0 : newVal;
+                const delta = newEff - oldEff;
+                if (delta === 0) return null;
+                return (
+                  <div className="p-2.5 rounded-lg bg-teal-50 border border-teal-200 text-[11px] text-teal-900 flex items-center justify-between">
+                    <span>ผลต่างต่อยอดวางบิลสะสม:</span>
+                    <strong className="font-mono tabular-nums">
+                      {delta > 0 ? '+' : ''}
+                      {delta.toLocaleString()} บาท
+                      {selectedManualHospital.contractBillingType !== 'monthly_billing' && (
+                        <span className="ml-2 font-normal text-teal-700">
+                          (คงเหลือใหม่{' '}
+                          {(selectedManualHospital.remainingBudget - delta).toLocaleString()} ฿)
+                        </span>
+                      )}
+                    </strong>
+                  </div>
+                );
+              })()}
 
               <div>
                 <label className="font-semibold text-slate-700 block mb-1">หมายเหตุ (ถ้ามี)</label>
@@ -1337,7 +2074,7 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
                   type="text"
                   value={manualNotes}
                   onChange={(e) => setManualNotes(e.target.value)}
-                  placeholder="ระบุรายละเอียดเพิ่มเติม..."
+                  placeholder="ระบุเหตุผลที่แก้ไขย้อนหลัง หรือรายละเอียดเพิ่มเติม..."
                   className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg focus:outline-teal-600"
                 />
               </div>
@@ -1345,16 +2082,23 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
               <div className="pt-2 border-t border-slate-200 flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setManualModalOpen(false)}
+                  onClick={() => {
+                    setManualModalOpen(false);
+                    setEditingTarget(null);
+                  }}
                   className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 font-semibold hover:bg-slate-50"
                 >
-                  ยกเลิก
+                  ปิด
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 text-white font-semibold"
+                  className={`px-4 py-2 rounded-lg text-white font-semibold ${
+                    editingTarget
+                      ? 'bg-amber-600 hover:bg-amber-700'
+                      : 'bg-teal-700 hover:bg-teal-800'
+                  }`}
                 >
-                  บันทึกและตัดยอด
+                  {editingTarget ? 'บันทึกการแก้ไขย้อนหลัง' : 'บันทึกและตัดยอด'}
                 </button>
               </div>
             </form>

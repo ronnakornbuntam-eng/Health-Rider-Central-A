@@ -401,12 +401,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className={`w-full text-left rounded-xl transition-all duration-150 flex items-center cursor-pointer ${
                   isCollapsed ? 'justify-center p-2.5' : 'px-3 py-2 gap-2.5'
                 } text-emerald-800 hover:bg-emerald-50 font-medium`}
-                title="ซิงค์ Google Sheet วางบิล"
+                title="นำเข้า Excel วางบิลรายเดือน"
               >
                 <FileSpreadsheet className="w-4 h-4 text-emerald-700 shrink-0" />
                 {!isCollapsed && (
                   <span className="text-xs font-semibold truncate">
-                    ซิงค์ Google Sheet
+                    นำเข้า Excel วางบิล
                   </span>
                 )}
               </button>

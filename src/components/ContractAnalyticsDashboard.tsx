@@ -833,7 +833,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
               className="px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>ซิงค์วางบิล Google Sheet</span>
+              <span>นำเข้า Excel วางบิล</span>
             </button>
             <button
               type="button"
@@ -1108,7 +1108,7 @@ export const ContractAnalyticsDashboard: React.FC<ContractAnalyticsDashboardProp
                   onClick={onOpenGoogleSheetsSync}
                   className="font-semibold text-teal-700 hover:text-teal-900 underline"
                 >
-                  ซิงค์เพิ่ม
+                  นำเข้าเพิ่ม
                 </button>
               </div>
             </div>

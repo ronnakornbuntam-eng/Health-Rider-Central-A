@@ -73,14 +73,18 @@ export interface BankGuaranteeInfo {
 export interface MonthlyBillingRecord {
   id: string;
   month: string; // e.g. "ตุลาคม 2569" or "2026-10"
+  cusId?: string; // รหัสลูกค้า Cus ID ประจำรอบบิล (fallback: hospital.cusCode)
   invoiceNumber: string; // เลขที่ใบแจ้งหนี้ / ใบวางบิล เช่น "INV-2569-10-0042"
   billingDate: string; // วันที่วางบิล เช่น "2026-10-05"
-  amount: number; // ยอดวางบิล (บาท)
+  caretakerName?: string; // ผู้ดูแลประจำรอบบิล (fallback: hospital.amName)
+  amount: number; // ยอดวางบิลรวม (บาท)
   tripsCount: number; // จำนวนเที่ยวส่งยา
   status: 'หักจากวงเงินแล้ว' | 'รอตัดวงเงิน' | 'ยกเลิก';
   source: 'google_sheet' | 'manual';
   deductedAt?: string;
   deductedBy?: string;
+  updatedAt?: string;
+  updatedBy?: string;
   sheetRowIndex?: number;
   notes?: string;
 }
@@ -111,6 +115,7 @@ export interface AuditLogEntry {
     | 'ส่วนกลางไม่อนุมัติคำขอ'
     | 'ส่งกลับให้ AM แก้ไข'
     | 'ตัดยอดวางบิลรายเดือน'
+    | 'แก้ไขข้อมูลวางบิลย้อนหลัง'
     | 'อัปเดตหนังสือค้ำประกัน BG'
     | 'แจ้งขอเอกสารจากส่วนกลาง'
     | 'ลงนามและจัดส่งเอกสาร'

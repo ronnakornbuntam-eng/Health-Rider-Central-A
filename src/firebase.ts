@@ -2374,7 +2374,8 @@ export async function saveSingleHospitalToFirestore(
 }
 
 export async function saveHospitalsBatchToFirestore(
-  hospitalsList: HospitalContract[]
+  hospitalsList: HospitalContract[],
+  onProgress?: (saved: number, total: number) => void
 ): Promise<number> {
   const fbUser = auth.currentUser;
   const profile = cachedRbacProfile;
@@ -2455,6 +2456,7 @@ export async function saveHospitalsBatchToFirestore(
     try {
       await batch.commit();
       savedCount += chunk.length;
+      onProgress?.(savedCount, dedupedItems.length);
     } catch (err) {
       const rawErr = err instanceof Error ? err.message : String(err || '');
       if (rawErr.includes('permission-denied') || rawErr.includes('Missing or insufficient permissions')) {
@@ -2510,6 +2512,7 @@ export async function saveHospitalsBatchToFirestore(
             `ไม่มีสิทธิ์ดำเนินการในส่วนนี้ (ถูกปฏิเสธโดย Firestore Security Rules) — บันทึกได้ ${savedCount}/${dedupedItems.length} แห่ง · แถวที่ติด: ${failedItems.slice(0, 3).join(', ')} [${roleDiag}]`
           );
         }
+        onProgress?.(savedCount, dedupedItems.length);
         continue;
       }
       handleFirestoreError(err, OperationType.WRITE, 'hospitals');

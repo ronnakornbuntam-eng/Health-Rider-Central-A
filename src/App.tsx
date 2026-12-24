@@ -1334,32 +1334,38 @@ export default function App() {
         />
       )}
 
-      {/* Google Sheets Monthly Billing Sync Modal */}
+      {/* Excel Batch Monthly Billing Import Modal */}
       {isGoogleSheetsSyncOpen && (
         <GoogleSheetsBillingModal
           hospitals={hospitals}
           currentRole={currentRole}
           onClose={() => setIsGoogleSheetsSyncOpen(false)}
-          onApplyDeductions={(updatedHospitals, summary) => {
+          onApplyDeductions={async (updatedHospitals, summary, onProgress) => {
             const changed = updatedHospitals.filter((uh) => {
               const prev = hospitals.find((ph) => ph.id === uh.id);
               return !prev || prev !== uh;
             });
-            setHospitals(updatedHospitals);
             if (changed.length > 0 && isAuthenticated && getCurrentAuthorizedUser()) {
               setHospitalsSaving(true);
-              void saveHospitalsBatchToFirestore(changed)
-                .then(() => {
-                  setHasUnsavedHospitalChanges(false);
-                  setHospitalsSavedAtLabel(formatCurrentThaiTime());
-                })
-                .catch((err) => {
-                  console.error('Failed to persist billing deductions:', err);
-                  setHasUnsavedHospitalChanges(true);
-                })
-                .finally(() => setHospitalsSaving(false));
+              try {
+                await saveHospitalsBatchToFirestore(changed, onProgress);
+                setHospitals(updatedHospitals);
+                setHasUnsavedHospitalChanges(false);
+                setHospitalsSavedAtLabel(formatCurrentThaiTime());
+              } catch (err) {
+                console.error('Failed to persist billing deductions:', err);
+                setHasUnsavedHospitalChanges(true);
+                throw err;
+              } finally {
+                setHospitalsSaving(false);
+              }
+            } else {
+              setHospitals(updatedHospitals);
+              onProgress?.(changed.length, changed.length);
             }
-            triggerToast(`ตัดยอดวางบิลสำเร็จ ${summary.count} โรงพยาบาล รวมยอดเงิน ${summary.totalAmount.toLocaleString()} บาท เรียบร้อยแล้ว`);
+            triggerToast(
+              `นำเข้ายอดวางบิลสำเร็จ ${summary.count.toLocaleString()} รายการ (${summary.hospitalNames.length.toLocaleString()} โรงพยาบาล) รวม ${summary.totalAmount.toLocaleString()} บาท`
+            );
           }}
         />
       )}
