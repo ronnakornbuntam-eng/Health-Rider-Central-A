@@ -931,9 +931,13 @@ export default function App() {
   // INITIALIZING FIREBASE AUTH SESSION
   if (!isAuthReady) {
     return (
-      <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col justify-center items-center p-6">
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm px-8 py-6 flex flex-col items-center gap-3">
-          <div className="w-8 h-8 rounded-full border-2 border-teal-700 border-t-transparent animate-spin" />
+      <div className="relative min-h-screen w-screen overflow-hidden bg-[#f6f8fb] text-slate-900 flex flex-col justify-center items-center p-6">
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 pointer-events-none bg-[radial-gradient(60%_50%_at_18%_15%,rgba(14,165,233,0.08)_0%,transparent_70%),radial-gradient(55%_45%_at_85%_88%,rgba(15,23,42,0.05)_0%,transparent_72%)]"
+        />
+        <div className="relative z-10 bg-white rounded-2xl border border-slate-200/80 shadow-[0_20px_50px_-24px_rgba(15,23,42,0.14)] px-8 py-6 flex flex-col items-center gap-3">
+          <div className="w-7 h-7 rounded-full border-2 border-sky-600 border-t-transparent animate-spin" />
           <p className="text-xs font-medium text-slate-600">กำลังตรวจสอบสิทธิ์เข้าใช้งาน Health Rider Center...</p>
         </div>
       </div>
@@ -943,15 +947,21 @@ export default function App() {
   // BEFORE LOGIN: Firebase Auth Email + Password Login Gate
   if (!isAuthenticated) {
     return (
-      <div className="h-screen w-screen overflow-y-auto bg-gradient-to-br from-sky-50 via-white to-slate-100 text-slate-900">
+      <div className="relative h-screen w-screen overflow-y-auto bg-[#f6f8fb] text-slate-900">
+        {/* Ultra-minimal Modern Canvas: soft tonal washes + hairline grid */}
+        <div aria-hidden="true" className="fixed inset-0 overflow-hidden pointer-events-none">
+          <div className="absolute inset-0 bg-[radial-gradient(65%_55%_at_15%_12%,rgba(14,165,233,0.09)_0%,transparent_68%),radial-gradient(60%_50%_at_88%_90%,rgba(51,65,85,0.06)_0%,transparent_70%),radial-gradient(45%_40%_at_82%_16%,rgba(2,132,199,0.05)_0%,transparent_65%)]" />
+          <div className="absolute inset-0 bg-[linear-gradient(to_right,rgba(15,23,42,0.032)_1px,transparent_1px),linear-gradient(to_bottom,rgba(15,23,42,0.032)_1px,transparent_1px)] bg-[size:56px_56px] [mask-image:radial-gradient(ellipse_75%_65%_at_50%_50%,black_25%,transparent_88%)]" />
+        </div>
+
         {notificationBanner && (
           <div className="fixed top-6 right-6 z-50 bg-slate-900 text-white px-4 py-2.5 rounded-lg shadow-xl text-xs font-medium flex items-center gap-2 border border-slate-700">
             <span>{notificationBanner}</span>
           </div>
         )}
 
-        <div className="min-h-full flex flex-col justify-center items-center p-4 sm:p-6 py-8">
-          <div className="max-w-lg w-full bg-white text-slate-900 rounded-2xl shadow-lg shadow-sky-900/5 p-6 sm:p-8 border border-slate-200">
+        <div className="relative z-10 min-h-full flex flex-col justify-center items-center p-4 sm:p-6 py-10 gap-5">
+          <div className="max-w-[468px] w-full bg-white text-slate-900 rounded-2xl shadow-[0_24px_60px_-24px_rgba(15,23,42,0.12),0_4px_16px_-6px_rgba(15,23,42,0.05)] p-6 sm:p-9 border border-slate-200/80">
             <EnterpriseGateway
               onAuthSuccess={handleAuthSuccess}
               gateState={authGateState}
@@ -959,6 +969,9 @@ export default function App() {
               initialError={authGateError}
             />
           </div>
+          <p className="text-[11px] font-medium tracking-wide text-slate-400 select-none">
+            Local Life Platform · Health Rider Enterprise
+          </p>
         </div>
       </div>
     );
