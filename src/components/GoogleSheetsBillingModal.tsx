@@ -191,6 +191,7 @@ function combineServiceMonthAndYear(
 }
 
 type DuplicateMode = 'skip' | 'update';
+type MonthAssignMode = 'override' | 'fallback';
 type PreviewStatusFilter = 'all' | 'ready' | 'duplicate' | 'not_found' | 'exceeds_budget';
 
 export const GoogleSheetsBillingModal: React.FC<GoogleSheetsBillingModalProps> = ({
@@ -199,7 +200,22 @@ export const GoogleSheetsBillingModal: React.FC<GoogleSheetsBillingModalProps> =
   onClose,
   onApplyDeductions,
 }) => {
-  const [defaultImportMonth, setDefaultImportMonth] = useState<string>(() => getCurrentThaiMonthLabel());
+  const initialNow = new Date();
+  const [selectedMonthName, setSelectedMonthName] = useState<string>(
+    () => THAI_MONTH_NAMES[initialNow.getMonth()]
+  );
+  const [selectedYearBE, setSelectedYearBE] = useState<string>(
+    () => String(initialNow.getFullYear() + 543)
+  );
+  const [monthAssignMode, setMonthAssignMode] = useState<MonthAssignMode>('override');
+
+  const selectableYearsBE = useMemo(() => {
+    const cur = new Date().getFullYear() + 543;
+    return [cur - 2, cur - 1, cur, cur + 1, cur + 2].map(String);
+  }, []);
+
+  const selectedPeriodLabel = `${selectedMonthName} ${selectedYearBE}`;
+
   const [sourceLabel, setSourceLabel] = useState<string>('');
   const [workbookRef, setWorkbookRef] = useState<XLSX.WorkBook | null>(null);
   const [sheetNames, setSheetNames] = useState<string[]>([]);
@@ -268,7 +284,7 @@ export const GoogleSheetsBillingModal: React.FC<GoogleSheetsBillingModalProps> =
     });
 
     const todayIso = new Date().toISOString().slice(0, 10);
-    const fallbackMonth = defaultImportMonth.trim() || getCurrentThaiMonthLabel();
+    const fallbackMonth = selectedPeriodLabel || getCurrentThaiMonthLabel();
 
     let zeroSkipped = 0;
     const parsed: RawBillingSheetRow[] = [];
@@ -386,11 +402,18 @@ export const GoogleSheetsBillingModal: React.FC<GoogleSheetsBillingModalProps> =
         row.amount > 0 &&
         (duplicateMode === 'update' || !alreadyDeducted);
 
+      const effectiveMonth =
+        monthAssignMode === 'override' ? selectedPeriodLabel : row.month;
+      const effectiveMonthName =
+        monthAssignMode === 'override' ? selectedMonthName : row.monthName;
+      const effectiveYear =
+        monthAssignMode === 'override' ? selectedYearBE : row.year;
+
       return {
         rowIndex: index,
-        month: row.month,
-        monthName: row.monthName,
-        year: row.year,
+        month: effectiveMonth,
+        monthName: effectiveMonthName,
+        year: effectiveYear,
         billingDate: row.date,
         hcode: row.hcode || matched?.hcode || '',
         cusId: row.cusId || matched?.cusCode || '',
@@ -407,7 +430,17 @@ export const GoogleSheetsBillingModal: React.FC<GoogleSheetsBillingModalProps> =
         notes: row.notes,
       };
     });
-  }, [rawRows, hospitals, hospitalIndexes, selectedRowIndices, duplicateMode]);
+  }, [
+    rawRows,
+    hospitals,
+    hospitalIndexes,
+    selectedRowIndices,
+    duplicateMode,
+    monthAssignMode,
+    selectedPeriodLabel,
+    selectedMonthName,
+    selectedYearBE,
+  ]);
 
   // Summary counts for preview filter chips
   const statusCounts = useMemo(() => {
@@ -625,6 +658,8 @@ export const GoogleSheetsBillingModal: React.FC<GoogleSheetsBillingModalProps> =
       let updatedCount = 0;
       const nowLabel = new Date().toLocaleString('th-TH');
       const editorLabel = `${currentRole.badge} (${currentRole.name})`;
+      const importBatchId = `batch-${Date.now()}`;
+      const importFileLabel = sourceLabel || `Excel_${selectedPeriodLabel}`;
 
       selectedRows.forEach((row) => {
         const hosp = row.matchedHospital;
@@ -661,11 +696,13 @@ export const GoogleSheetsBillingModal: React.FC<GoogleSheetsBillingModalProps> =
             notes: row.notes || oldBill.notes,
             updatedAt: nowLabel,
             updatedBy: editorLabel,
+            importBatchId,
+            importFileName: importFileLabel,
           };
           nextBillings = nextBillings.map((b, i) => (i === existingIdx ? mergedBill : b));
           updatedCount++;
           auditAction = 'แก้ไขข้อมูลวางบิลย้อนหลัง';
-          auditSummary = `นำเข้า Excel อัปเดตบิลเดิม ${row.invoiceNumber} (${row.month}) จาก ${(oldBill.amount || 0).toLocaleString()} → ${row.amount.toLocaleString()} บาท`;
+          auditSummary = `นำเข้า Excel (${importFileLabel}) อัปเดตบิลเดิม ${row.invoiceNumber} (${row.month}) จาก ${(oldBill.amount || 0).toLocaleString()} → ${row.amount.toLocaleString()} บาท`;
         } else {
           const newBillingRecord: MonthlyBillingRecord = {
             id: `bill-${Date.now()}-${row.rowIndex}`,
@@ -680,14 +717,16 @@ export const GoogleSheetsBillingModal: React.FC<GoogleSheetsBillingModalProps> =
             source: 'google_sheet',
             deductedAt: nowLabel,
             deductedBy: editorLabel,
+            importBatchId,
+            importFileName: importFileLabel,
             sheetRowIndex: row.rowIndex + 1,
             notes: row.notes || undefined,
           };
           nextBillings = [newBillingRecord, ...nextBillings];
           addedCount++;
           auditSummary = isMonthly
-            ? `นำเข้า Excel วางบิล ${row.month} (${sourceLabel}) เลขที่ ${row.invoiceNumber} จำนวน ${row.amount.toLocaleString()} บาท`
-            : `นำเข้า Excel ตัดยอด ${row.month} (${sourceLabel}) เลขที่ ${row.invoiceNumber} จำนวน ${row.amount.toLocaleString()} บาท`;
+            ? `นำเข้า Excel วางบิล ${row.month} (${importFileLabel}) เลขที่ ${row.invoiceNumber} จำนวน ${row.amount.toLocaleString()} บาท`
+            : `นำเข้า Excel ตัดยอด ${row.month} (${importFileLabel}) เลขที่ ${row.invoiceNumber} จำนวน ${row.amount.toLocaleString()} บาท`;
         }
 
         const newSpent = isMonthly
@@ -896,18 +935,24 @@ export const GoogleSheetsBillingModal: React.FC<GoogleSheetsBillingModalProps> =
                   </div>
 
                   <div className="flex items-center gap-2.5 flex-wrap shrink-0">
-                    <div className="flex items-center gap-1.5 bg-white px-2.5 py-1.5 rounded-lg border border-slate-300">
-                      <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
-                        รอบเดือนเริ่มต้น:
-                      </span>
-                      <input
-                        type="text"
-                        value={defaultImportMonth}
-                        onChange={(e) => setDefaultImportMonth(e.target.value)}
-                        placeholder="เช่น ธันวาคม 2569"
-                        className="w-32 text-xs text-slate-900 font-medium focus:outline-none"
-                      />
-                    </div>
+                    {rawRows.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRawRows([]);
+                          setWorkbookRef(null);
+                          setSheetNames([]);
+                          setActiveSheetName('');
+                          setSourceLabel('');
+                          setSkippedZeroRows(0);
+                          setSelectedRowIndices(new Set());
+                          setUploadError(null);
+                        }}
+                        className="px-3 py-2 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded-lg text-xs font-semibold cursor-pointer"
+                      >
+                        ล้างไฟล์ที่เลือก
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -922,6 +967,60 @@ export const GoogleSheetsBillingModal: React.FC<GoogleSheetsBillingModalProps> =
                       )}
                       <span>{sourceLabel ? 'เลือกไฟล์อื่น' : 'เลือกไฟล์ Excel วางบิล'}</span>
                     </button>
+                  </div>
+                </div>
+
+                {/* Explicit Billing Month & Year Selector */}
+                <div className="mt-4 pt-3 border-t border-emerald-200/80 flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white/80 rounded-lg p-3 border border-emerald-200">
+                  <div className="flex items-center gap-2 flex-wrap text-xs">
+                    <span className="font-bold text-slate-900 whitespace-nowrap">
+                      วางบิลของรอบเดือน:
+                    </span>
+                    <select
+                      value={selectedMonthName}
+                      onChange={(e) => setSelectedMonthName(e.target.value)}
+                      className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-md font-bold text-teal-900 focus:outline-teal-600"
+                    >
+                      {THAI_MONTH_NAMES.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={selectedYearBE}
+                      onChange={(e) => setSelectedYearBE(e.target.value)}
+                      className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-md font-mono font-bold text-teal-900 focus:outline-teal-600"
+                    >
+                      {selectableYearsBE.map((yr) => (
+                        <option key={yr} value={yr}>
+                          พ.ศ. {yr}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-3 flex-wrap text-[11px]">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-teal-900">
+                      <input
+                        type="radio"
+                        name="monthAssignMode"
+                        checked={monthAssignMode === 'override'}
+                        onChange={() => setMonthAssignMode('override')}
+                        className="text-teal-600"
+                      />
+                      <span>ใช้ {selectedPeriodLabel} กับทุกรายการในไฟล์นี้</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
+                      <input
+                        type="radio"
+                        name="monthAssignMode"
+                        checked={monthAssignMode === 'fallback'}
+                        onChange={() => setMonthAssignMode('fallback')}
+                        className="text-teal-600"
+                      />
+                      <span>ใช้เดือน/ปีจากคอลัมน์ในไฟล์ (ถ้ามี)</span>
+                    </label>
                   </div>
                 </div>
 
@@ -1309,6 +1408,14 @@ export const GoogleSheetsBillingModal: React.FC<GoogleSheetsBillingModalProps> =
                   <span className="text-slate-600">ไฟล์ต้นทาง:</span>
                   <span className="font-mono font-semibold text-slate-800">
                     {sourceLabel} ({activeSheetName})
+                  </span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-slate-200">
+                  <span className="text-slate-600">รอบเดือนที่วางบิล:</span>
+                  <span className="font-bold text-teal-800">
+                    {monthAssignMode === 'override'
+                      ? `${selectedPeriodLabel} (ใช้กับทุกรายการ)`
+                      : `ตามไฟล์ Excel (ค่าเริ่มต้น ${selectedPeriodLabel})`}
                   </span>
                 </div>
                 <div className="flex justify-between py-1 border-b border-slate-200">

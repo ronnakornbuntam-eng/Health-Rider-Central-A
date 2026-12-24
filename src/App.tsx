@@ -1138,6 +1138,35 @@ export default function App() {
                   persistSingleHospitalAsync(updatedHospital);
                   triggerToast(toastMessage);
                 }}
+                onBatchUpdateHospitals={async (updatedHospitals, toastMessage, onProgress) => {
+                  const changed = updatedHospitals.filter((uh) => {
+                    const prev = hospitals.find((ph) => ph.id === uh.id);
+                    return !prev || prev !== uh;
+                  });
+                  if (changed.length > 0 && isAuthenticated && getCurrentAuthorizedUser()) {
+                    setHospitalsSaving(true);
+                    try {
+                      await saveHospitalsBatchToFirestore(changed, onProgress);
+                      setHospitals(updatedHospitals);
+                      if (selectedHospital) {
+                        const refreshed = updatedHospitals.find((h) => h.id === selectedHospital.id);
+                        if (refreshed) setSelectedHospital(refreshed);
+                      }
+                      setHasUnsavedHospitalChanges(false);
+                      setHospitalsSavedAtLabel(formatCurrentThaiTime());
+                    } catch (err) {
+                      console.error('Failed to batch persist billing deletion:', err);
+                      setHasUnsavedHospitalChanges(true);
+                      throw err;
+                    } finally {
+                      setHospitalsSaving(false);
+                    }
+                  } else {
+                    setHospitals(updatedHospitals);
+                    onProgress?.(changed.length, changed.length);
+                  }
+                  triggerToast(toastMessage);
+                }}
               />
             )}
 

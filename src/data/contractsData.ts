@@ -85,6 +85,8 @@ export interface MonthlyBillingRecord {
   deductedBy?: string;
   updatedAt?: string;
   updatedBy?: string;
+  importBatchId?: string; // รหัสชุดไฟล์ที่นำเข้า (ใช้ลบทั้งไฟล์ได้หากนำเข้าผิด)
+  importFileName?: string; // ชื่อไฟล์ Excel ที่นำเข้า
   sheetRowIndex?: number;
   notes?: string;
 }
@@ -116,6 +118,7 @@ export interface AuditLogEntry {
     | 'ส่งกลับให้ AM แก้ไข'
     | 'ตัดยอดวางบิลรายเดือน'
     | 'แก้ไขข้อมูลวางบิลย้อนหลัง'
+    | 'ลบข้อมูลวางบิล'
     | 'อัปเดตหนังสือค้ำประกัน BG'
     | 'แจ้งขอเอกสารจากส่วนกลาง'
     | 'ลงนามและจัดส่งเอกสาร'

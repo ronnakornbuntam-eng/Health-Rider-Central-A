@@ -18,6 +18,9 @@ import {
   Calendar,
   Clock,
   Ban,
+  Trash2,
+  RefreshCw,
+  History,
   X,
 } from 'lucide-react';
 import {
@@ -38,7 +41,39 @@ interface FinanceBillingDashboardProps {
     updatedHospital: HospitalContract,
     toastMessage: string
   ) => void;
+  onBatchUpdateHospitals?: (
+    updatedHospitals: HospitalContract[],
+    toastMessage: string,
+    onProgress?: (saved: number, total: number) => void
+  ) => Promise<void>;
 }
+
+type DeleteTarget =
+  | { kind: 'single'; hospital: HospitalContract; bill: MonthlyBillingRecord }
+  | {
+      kind: 'batch';
+      batchId: string;
+      fileName: string;
+      months: string[];
+      count: number;
+      hospitalCount: number;
+      totalAmount: number;
+    }
+  | {
+      kind: 'month';
+      month: string;
+      count: number;
+      hospitalCount: number;
+      totalAmount: number;
+    }
+  | {
+      kind: 'months';
+      months: string[];
+      isAll: boolean;
+      count: number;
+      hospitalCount: number;
+      totalAmount: number;
+    };
 
 type FinanceTab = 'budget' | 'billing';
 
@@ -154,6 +189,7 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
   onSelectHospital,
   onOpenGoogleSheetsSync,
   onApplyBillingRecord,
+  onBatchUpdateHospitals,
 }) => {
   const [activeTab, setActiveTab] = useState<FinanceTab>('budget');
 
@@ -195,6 +231,18 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
   const [manualStatus, setManualStatus] = useState<MonthlyBillingRecord['status']>('หักจากวงเงินแล้ว');
   const [manualNotes, setManualNotes] = useState<string>('');
   const [manualError, setManualError] = useState<string>('');
+
+  // Delete Confirmation Modal State (supports single row, imported Excel batch, or single/multi-month clear)
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const [isDeleting, setIsDeleting] = useState<boolean>(false);
+  const [deleteProgress, setDeleteProgress] = useState<{ saved: number; total: number }>({
+    saved: 0,
+    total: 0,
+  });
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [showImportHistory, setShowImportHistory] = useState<boolean>(true);
+  const [clearMonthsModalOpen, setClearMonthsModalOpen] = useState<boolean>(false);
+  const [selectedClearMonths, setSelectedClearMonths] = useState<string[]>([]);
 
   // Role-scoped hospitals
   const scopedHospitals = useMemo(() => {
@@ -344,17 +392,29 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
   const monthlySummaries = useMemo(() => {
     const map = new Map<
       string,
-      { month: string; activeCount: number; cancelledCount: number; totalAmount: number; totalTrips: number }
+      {
+        month: string;
+        activeCount: number;
+        cancelledCount: number;
+        totalCount: number;
+        hospitalIds: Set<string>;
+        totalAmount: number;
+        totalTrips: number;
+      }
     >();
-    allBillingRows.forEach(({ bill }) => {
+    allBillingRows.forEach(({ bill, hospital }) => {
       const key = (bill.month || 'ไม่ระบุรอบบิล').trim();
       const entry = map.get(key) || {
         month: key,
         activeCount: 0,
         cancelledCount: 0,
+        totalCount: 0,
+        hospitalIds: new Set<string>(),
         totalAmount: 0,
         totalTrips: 0,
       };
+      entry.totalCount++;
+      entry.hospitalIds.add(hospital.id);
       if (bill.status === 'ยกเลิก') {
         entry.cancelledCount++;
       } else {
@@ -364,9 +424,70 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
       }
       map.set(key, entry);
     });
-    return Array.from(map.values()).sort(
-      (a, b) => getMonthSortKey(b.month) - getMonthSortKey(a.month)
-    );
+    return Array.from(map.values())
+      .map((entry) => ({
+        month: entry.month,
+        activeCount: entry.activeCount,
+        cancelledCount: entry.cancelledCount,
+        totalCount: entry.totalCount,
+        hospitalCount: entry.hospitalIds.size,
+        totalAmount: entry.totalAmount,
+        totalTrips: entry.totalTrips,
+      }))
+      .sort((a, b) => getMonthSortKey(b.month) - getMonthSortKey(a.month));
+  }, [allBillingRows]);
+
+  // Group imported Excel billing rows by importBatchId so entire wrong files can be deleted in 1 click
+  const importBatchSummaries = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        batchId: string;
+        fileName: string;
+        months: Set<string>;
+        count: number;
+        hospitalIds: Set<string>;
+        totalAmount: number;
+        importedAt: string;
+        importedBy: string;
+        sortTs: number;
+      }
+    >();
+
+    allBillingRows.forEach(({ bill, hospital }) => {
+      if (!bill.importBatchId) return;
+      const tsMatch = bill.importBatchId.match(/(\d{10,})/);
+      const entry = map.get(bill.importBatchId) || {
+        batchId: bill.importBatchId,
+        fileName: bill.importFileName || 'ไฟล์ Excel ที่นำเข้า',
+        months: new Set<string>(),
+        count: 0,
+        hospitalIds: new Set<string>(),
+        totalAmount: 0,
+        importedAt: bill.updatedAt || bill.deductedAt || '-',
+        importedBy: bill.updatedBy || bill.deductedBy || '-',
+        sortTs: tsMatch ? Number(tsMatch[1]) : 0,
+      };
+      if (bill.month) entry.months.add(bill.month);
+      entry.count++;
+      entry.hospitalIds.add(hospital.id);
+      if (bill.status !== 'ยกเลิก') entry.totalAmount += bill.amount || 0;
+      map.set(bill.importBatchId, entry);
+    });
+
+    return Array.from(map.values())
+      .map((item) => ({
+        batchId: item.batchId,
+        fileName: item.fileName,
+        months: Array.from(item.months),
+        count: item.count,
+        hospitalCount: item.hospitalIds.size,
+        totalAmount: item.totalAmount,
+        importedAt: item.importedAt,
+        importedBy: item.importedBy,
+        sortTs: item.sortTs,
+      }))
+      .sort((a, b) => b.sortTs - a.sortTs);
   }, [allBillingRows]);
 
   const allMonthsGrandTotal = useMemo(() => {
@@ -742,6 +863,289 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
       `บันทึกวางบิล ${inv} (${selectedManualHospital.name}) ${amountNum.toLocaleString()} บาท เรียบร้อย`
     );
     setManualModalOpen(false);
+  };
+
+  // Helper to prompt deletion of an entire month
+  const handlePromptDeleteMonth = (monthLabel: string) => {
+    const matching = allBillingRows.filter(
+      (r) => (r.bill.month || 'ไม่ระบุรอบบิล').trim() === monthLabel
+    );
+    if (matching.length === 0) return;
+    const hospitalIds = new Set(matching.map((r) => r.hospital.id));
+    const totalAmount = matching.reduce(
+      (s, r) => (r.bill.status !== 'ยกเลิก' ? s + (r.bill.amount || 0) : s),
+      0
+    );
+    setDeleteError(null);
+    setDeleteTarget({
+      kind: 'month',
+      month: monthLabel,
+      count: matching.length,
+      hospitalCount: hospitalIds.size,
+      totalAmount,
+    });
+  };
+
+  // Open the Month Clear Picker modal (supports clearing 1 month, multiple months, or all months at once)
+  const openClearMonthsModal = () => {
+    if (monthlySummaries.length === 0) return;
+    if (
+      billingMonthFilter !== 'all' &&
+      monthlySummaries.some((m) => m.month === billingMonthFilter)
+    ) {
+      setSelectedClearMonths([billingMonthFilter]);
+    } else {
+      setSelectedClearMonths([]);
+    }
+    setClearMonthsModalOpen(true);
+  };
+
+  const toggleClearMonthSelection = (monthLabel: string) => {
+    setSelectedClearMonths((prev) =>
+      prev.includes(monthLabel) ? prev.filter((m) => m !== monthLabel) : [...prev, monthLabel]
+    );
+  };
+
+  const toggleSelectAllClearMonths = () => {
+    if (selectedClearMonths.length === monthlySummaries.length) {
+      setSelectedClearMonths([]);
+    } else {
+      setSelectedClearMonths(monthlySummaries.map((m) => m.month));
+    }
+  };
+
+  const selectedClearStats = useMemo(() => {
+    const monthSet = new Set(selectedClearMonths);
+    let count = 0;
+    let totalAmount = 0;
+    const hospitalIds = new Set<string>();
+    allBillingRows.forEach(({ bill, hospital }) => {
+      const m = (bill.month || 'ไม่ระบุรอบบิล').trim();
+      if (!monthSet.has(m)) return;
+      count++;
+      hospitalIds.add(hospital.id);
+      if (bill.status !== 'ยกเลิก') totalAmount += bill.amount || 0;
+    });
+    return { count, hospitalCount: hospitalIds.size, totalAmount };
+  }, [allBillingRows, selectedClearMonths]);
+
+  const handleProceedClearSelectedMonths = () => {
+    if (selectedClearMonths.length === 0 || selectedClearStats.count === 0) return;
+    const orderedMonths = monthlySummaries
+      .map((m) => m.month)
+      .filter((m) => selectedClearMonths.includes(m));
+    setDeleteError(null);
+    setClearMonthsModalOpen(false);
+    if (orderedMonths.length === 1) {
+      setDeleteTarget({
+        kind: 'month',
+        month: orderedMonths[0],
+        count: selectedClearStats.count,
+        hospitalCount: selectedClearStats.hospitalCount,
+        totalAmount: selectedClearStats.totalAmount,
+      });
+    } else {
+      setDeleteTarget({
+        kind: 'months',
+        months: orderedMonths,
+        isAll: orderedMonths.length === monthlySummaries.length,
+        count: selectedClearStats.count,
+        hospitalCount: selectedClearStats.hospitalCount,
+        totalAmount: selectedClearStats.totalAmount,
+      });
+    }
+  };
+
+  // Execute confirmed deletion (single row, Excel batch, single month, or multiple/all months)
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+
+    setIsDeleting(true);
+    setDeleteError(null);
+    const nowLabel = new Date().toLocaleString('th-TH');
+    const editorLabel = currentRole.name;
+
+    try {
+      if (deleteTarget.kind === 'single') {
+        const { hospital, bill } = deleteTarget;
+        const isMonthly = hospital.contractBillingType === 'monthly_billing';
+        const refundAmount = bill.status === 'ยกเลิก' ? 0 : bill.amount || 0;
+        const nextBillings = (hospital.monthlyBillings || []).filter((b) => b.id !== bill.id);
+        const nextSpent = isMonthly
+          ? hospital.spentBudget
+          : Math.max(0, (hospital.spentBudget || 0) - refundAmount);
+        const nextRemaining = isMonthly ? 0 : (hospital.totalBudget || 0) - nextSpent;
+        const nextSpentPct =
+          !isMonthly && hospital.totalBudget > 0
+            ? Math.round((nextSpent / hospital.totalBudget) * 1000) / 10
+            : 0;
+
+        const auditEntry: AuditLogEntry = {
+          id: `audit-del-bill-${Date.now()}`,
+          timestamp: nowLabel,
+          editorName: editorLabel,
+          editorRole: currentRole.badge,
+          action: 'ลบข้อมูลวางบิล',
+          changesSummary: `ลบบิล ${bill.invoiceNumber} (${bill.month}) จำนวน ${(bill.amount || 0).toLocaleString()} บาท ออกจากระบบ`,
+          details:
+            !isMonthly && refundAmount > 0
+              ? {
+                  billingDeduction: {
+                    oldVal: hospital.remainingBudget,
+                    newVal: nextRemaining,
+                  },
+                }
+              : undefined,
+        };
+
+        const updatedHospital = enrichHospitalAnalytics(
+          {
+            ...hospital,
+            spentBudget: nextSpent,
+            remainingBudget: nextRemaining,
+            spentPercent: nextSpentPct,
+            monthlyBillings: nextBillings,
+            auditLogs: [auditEntry, ...(hospital.auditLogs || [])].slice(0, 100),
+            lastUpdated: 'เพิ่งอัปเดตเมื่อสักครู่',
+          },
+          0
+        );
+
+        onApplyBillingRecord(
+          updatedHospital,
+          `ลบรายการวางบิล ${bill.invoiceNumber} (${hospital.name}) เรียบร้อยแล้ว`
+        );
+        setDeleteTarget(null);
+        setManualModalOpen(false);
+        setEditingTarget(null);
+        return;
+      }
+
+      // Batch delete (by importBatchId, single month, or multiple/all months)
+      const targetMonthSet =
+        deleteTarget.kind === 'months' ? new Set(deleteTarget.months) : null;
+      const shouldRemove = (bill: MonthlyBillingRecord) => {
+        if (deleteTarget.kind === 'batch') {
+          return bill.importBatchId === deleteTarget.batchId;
+        }
+        const m = (bill.month || 'ไม่ระบุรอบบิล').trim();
+        if (deleteTarget.kind === 'months') {
+          return targetMonthSet ? targetMonthSet.has(m) : false;
+        }
+        return m === deleteTarget.month;
+      };
+
+      const affectedIds = new Set(
+        scopedHospitals
+          .filter((h) => (h.monthlyBillings || []).some(shouldRemove))
+          .map((h) => h.id)
+      );
+
+      if (affectedIds.size === 0) {
+        setDeleteTarget(null);
+        return;
+      }
+
+      let removedRows = 0;
+      const updatedAll = hospitals.map((h, idx) => {
+        if (!affectedIds.has(h.id)) return h;
+        const origBills = h.monthlyBillings || [];
+        const removed = origBills.filter(shouldRemove);
+        const kept = origBills.filter((b) => !shouldRemove(b));
+        removedRows += removed.length;
+
+        const isMonthly = h.contractBillingType === 'monthly_billing';
+        const refundAmount = removed.reduce(
+          (s, b) => (b.status !== 'ยกเลิก' ? s + (b.amount || 0) : s),
+          0
+        );
+        const nextSpent = isMonthly
+          ? h.spentBudget
+          : Math.max(0, (h.spentBudget || 0) - refundAmount);
+        const nextRemaining = isMonthly ? 0 : (h.totalBudget || 0) - nextSpent;
+        const nextSpentPct =
+          !isMonthly && h.totalBudget > 0
+            ? Math.round((nextSpent / h.totalBudget) * 1000) / 10
+            : 0;
+
+        const reason =
+          deleteTarget.kind === 'batch'
+            ? `ลบชุดไฟล์ที่นำเข้า "${deleteTarget.fileName}" (${removed.length} รายการ)`
+            : deleteTarget.kind === 'months'
+            ? deleteTarget.isAll
+              ? `ล้างข้อมูลวางบิลทุกเดือนทั้งหมด (${deleteTarget.months.length} เดือน / ${removed.length} รายการ)`
+              : `ล้างข้อมูลวางบิล ${deleteTarget.months.join(', ')} (${removed.length} รายการ)`
+            : `ลบข้อมูลวางบิลทั้งเดือน ${deleteTarget.month} (${removed.length} รายการ)`;
+
+        const auditEntry: AuditLogEntry = {
+          id: `audit-del-batch-${Date.now()}-${idx}`,
+          timestamp: nowLabel,
+          editorName: editorLabel,
+          editorRole: currentRole.badge,
+          action: 'ลบข้อมูลวางบิล',
+          changesSummary: `${reason} คืนยอด ${refundAmount.toLocaleString()} บาท`,
+          details:
+            !isMonthly && refundAmount > 0
+              ? {
+                  billingDeduction: {
+                    oldVal: h.remainingBudget,
+                    newVal: nextRemaining,
+                  },
+                }
+              : undefined,
+        };
+
+        return enrichHospitalAnalytics(
+          {
+            ...h,
+            spentBudget: nextSpent,
+            remainingBudget: nextRemaining,
+            spentPercent: nextSpentPct,
+            monthlyBillings: kept,
+            auditLogs: [auditEntry, ...(h.auditLogs || [])].slice(0, 100),
+            lastUpdated: 'เพิ่งอัปเดตเมื่อสักครู่',
+          },
+          idx
+        );
+      });
+
+      const toastMsg =
+        deleteTarget.kind === 'batch'
+          ? `ลบไฟล์ "${deleteTarget.fileName}" สำเร็จ ${removedRows.toLocaleString()} รายการ (${affectedIds.size.toLocaleString()} โรงพยาบาล)`
+          : deleteTarget.kind === 'months'
+          ? deleteTarget.isAll
+            ? `ล้างข้อมูลวางบิลทุกเดือนสำเร็จ ${removedRows.toLocaleString()} รายการ (${affectedIds.size.toLocaleString()} โรงพยาบาล)`
+            : `ล้างข้อมูลวางบิล ${deleteTarget.months.length} เดือน สำเร็จ ${removedRows.toLocaleString()} รายการ (${affectedIds.size.toLocaleString()} โรงพยาบาล)`
+          : `ลบข้อมูลวางบิลเดือน ${deleteTarget.month} สำเร็จ ${removedRows.toLocaleString()} รายการ (${affectedIds.size.toLocaleString()} โรงพยาบาล)`;
+
+      setDeleteProgress({ saved: 0, total: affectedIds.size });
+
+      if (onBatchUpdateHospitals) {
+        await onBatchUpdateHospitals(updatedAll, toastMsg, (saved, total) => {
+          setDeleteProgress({ saved, total });
+        });
+      } else {
+        updatedAll.forEach((h) => {
+          if (affectedIds.has(h.id)) onApplyBillingRecord(h, toastMsg);
+        });
+      }
+
+      if (
+        (deleteTarget.kind === 'month' && billingMonthFilter === deleteTarget.month) ||
+        (deleteTarget.kind === 'months' &&
+          (deleteTarget.isAll || deleteTarget.months.includes(billingMonthFilter)))
+      ) {
+        setBillingMonthFilter('all');
+      }
+      setSelectedClearMonths([]);
+      setDeleteTarget(null);
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error ? err.message : 'เกิดข้อผิดพลาดระหว่างลบข้อมูลวางบิล'
+      );
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   // Download Excel Billing Template matching exact 7 columns requested
@@ -1408,6 +1812,16 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
                       : `เพิ่มบิล (${billingMonthFilter})`}
                   </span>
                 </button>
+                {monthlySummaries.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={openClearMonthsModal}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>ล้างข้อมูลรายเดือน</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1436,14 +1850,22 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
               {monthlySummaries.map((ms) => {
                 const isSelected = billingMonthFilter === ms.month;
                 return (
-                  <button
+                  <div
                     key={ms.month}
-                    type="button"
                     onClick={() => {
                       setBillingMonthFilter(ms.month);
                       setBillingPage(1);
                     }}
-                    className={`shrink-0 min-w-[152px] text-left rounded-lg border p-3 transition-colors ${
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setBillingMonthFilter(ms.month);
+                        setBillingPage(1);
+                      }
+                    }}
+                    className={`group relative shrink-0 min-w-[160px] text-left rounded-lg border p-3 pr-8 cursor-pointer transition-colors ${
                       isSelected
                         ? 'bg-teal-50 border-teal-600 text-teal-950 ring-1 ring-teal-500'
                         : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50'
@@ -1457,7 +1879,18 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
                       {ms.activeCount.toLocaleString()} บิล
                       {ms.cancelledCount > 0 ? ` (ยกเลิก ${ms.cancelledCount})` : ''}
                     </div>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handlePromptDeleteMonth(ms.month);
+                      }}
+                      title={`ล้างข้อมูลเดือน ${ms.month}`}
+                      className="absolute top-2 right-2 p-1 rounded border border-transparent hover:border-rose-200 hover:bg-rose-50 text-slate-400 hover:text-rose-600 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 );
               })}
 
@@ -1468,6 +1901,75 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
               )}
             </div>
           </div>
+
+          {/* Imported Excel File History (Rollback / Delete Entire Wrong File) */}
+          {importBatchSummaries.length > 0 && (
+            <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                  <History className="w-4 h-4 text-slate-600" />
+                  <span>ประวัติไฟล์ Excel ที่นำเข้า ({importBatchSummaries.length} ไฟล์) — ลบยกเลิกทั้งไฟล์ได้หากนำเข้าผิด</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowImportHistory((v) => !v)}
+                  className="text-[11px] font-semibold text-teal-700 hover:underline"
+                >
+                  {showImportHistory ? 'ซ่อนรายการ' : 'แสดงรายการ'}
+                </button>
+              </div>
+
+              {showImportHistory && (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                  {importBatchSummaries.map((batch) => (
+                    <div
+                      key={batch.batchId}
+                      className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 flex items-start justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="text-xs font-bold text-slate-900 truncate" title={batch.fileName}>
+                          {batch.fileName}
+                        </div>
+                        <div className="text-[11px] text-teal-800 font-semibold">
+                          รอบเดือน: {batch.months.join(', ') || '-'}
+                        </div>
+                        <div className="text-[11px] text-slate-600 tabular-nums">
+                          {batch.count.toLocaleString()} รายการ ({batch.hospitalCount.toLocaleString()} รพ.) ·{' '}
+                          <strong className="font-mono text-emerald-700">
+                            {formatTHB(batch.totalAmount)}
+                          </strong>
+                        </div>
+                        <div className="text-[10px] text-slate-400 truncate">
+                          นำเข้าเมื่อ {batch.importedAt} · {batch.importedBy}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeleteError(null);
+                          setDeleteTarget({
+                            kind: 'batch',
+                            batchId: batch.batchId,
+                            fileName: batch.fileName,
+                            months: batch.months,
+                            count: batch.count,
+                            hospitalCount: batch.hospitalCount,
+                            totalAmount: batch.totalAmount,
+                          });
+                        }}
+                        className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-semibold transition-colors"
+                        title="ลบข้อมูลทั้งหมดจากไฟล์นี้"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>ลบทั้งไฟล์</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Filter Bar */}
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
@@ -1714,15 +2216,28 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
                             </span>
                           </td>
                           <td className="py-2.5 px-3 text-center whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() => openEditBillingModal(hospital, bill)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-teal-50 hover:border-teal-400 hover:text-teal-800 text-slate-700 text-[11px] font-semibold transition-colors"
-                              title="แก้ไขข้อมูลวางบิลย้อนหลัง"
-                            >
-                              <Pencil className="w-3 h-3" />
-                              <span>แก้ไข</span>
-                            </button>
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEditBillingModal(hospital, bill)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 bg-white hover:bg-teal-50 hover:border-teal-400 hover:text-teal-800 text-slate-700 text-[11px] font-semibold transition-colors"
+                                title="แก้ไขข้อมูลวางบิลย้อนหลัง"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>แก้ไข</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDeleteError(null);
+                                  setDeleteTarget({ kind: 'single', hospital, bill });
+                                }}
+                                className="inline-flex items-center p-1 rounded border border-rose-200 bg-white hover:bg-rose-50 text-rose-600 transition-colors"
+                                title="ลบรายการวางบิลนี้"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -2079,29 +2594,381 @@ export const FinanceBillingDashboard: React.FC<FinanceBillingDashboardProps> = (
                 />
               </div>
 
+              <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-2">
+                <div>
+                  {editingTarget && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDeleteError(null);
+                        setDeleteTarget({
+                          kind: 'single',
+                          hospital: editingTarget.hospital,
+                          bill: editingTarget.bill,
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>ลบรายการนี้</span>
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManualModalOpen(false);
+                      setEditingTarget(null);
+                    }}
+                    className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 font-semibold hover:bg-slate-50"
+                  >
+                    ปิด
+                  </button>
+                  <button
+                    type="submit"
+                    className={`px-4 py-2 rounded-lg text-white font-semibold ${
+                      editingTarget
+                        ? 'bg-amber-600 hover:bg-amber-700'
+                        : 'bg-teal-700 hover:bg-teal-800'
+                    }`}
+                  >
+                    {editingTarget ? 'บันทึกการแก้ไขย้อนหลัง' : 'บันทึกและตัดยอด'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================
+          CLEAR MONTHLY DATA PICKER MODAL (1 Month / Multiple / All Months)
+          =================================================================== */}
+      {clearMonthsModalOpen && (
+        <div className="fixed inset-0 z-[55] bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-lg w-full shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+            <div className="px-5 py-4 border-b border-rose-100 bg-rose-50/70 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2 text-rose-800">
+                <Trash2 className="w-4 h-4" />
+                <h3 className="font-bold text-sm">ล้างข้อมูลวางบิลแบบรายเดือน</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setClearMonthsModalOpen(false)}
+                className="p-1 rounded-full hover:bg-rose-100 text-rose-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs overflow-y-auto">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200">
+                <span className="text-slate-600">
+                  เลือกเดือนที่ต้องการลบทั้งหมดในครั้งเดียว ({monthlySummaries.length} รอบเดือน)
+                </span>
+                <button
+                  type="button"
+                  onClick={toggleSelectAllClearMonths}
+                  className="shrink-0 px-2.5 py-1 rounded border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold text-[11px]"
+                >
+                  {selectedClearMonths.length === monthlySummaries.length
+                    ? 'ยกเลิกการเลือกทั้งหมด'
+                    : 'เลือกทุกเดือนทั้งหมด'}
+                </button>
+              </div>
+
+              <div className="space-y-2 max-h-[42vh] overflow-y-auto pr-1">
+                {monthlySummaries.map((ms) => {
+                  const checked = selectedClearMonths.includes(ms.month);
+                  return (
+                    <label
+                      key={ms.month}
+                      className={`flex items-center justify-between gap-3 p-3 rounded-lg border cursor-pointer transition-colors ${
+                        checked
+                          ? 'bg-rose-50/70 border-rose-300 text-rose-950'
+                          : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleClearMonthSelection(ms.month)}
+                          className="w-4 h-4 accent-rose-600 rounded shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-bold text-xs truncate">{ms.month}</div>
+                          <div className="text-[11px] text-slate-500 tabular-nums">
+                            {ms.totalCount.toLocaleString()} รายการ · {ms.hospitalCount.toLocaleString()} รพ.
+                            {ms.cancelledCount > 0 ? ` (ยกเลิก ${ms.cancelledCount})` : ''}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="font-mono tabular-nums font-bold text-xs text-emerald-700 shrink-0">
+                        {formatTHB(ms.totalAmount)}
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+
+              {selectedClearMonths.length > 0 && (
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">รอบเดือนที่เลือก:</span>
+                    <span className="font-bold text-rose-700">
+                      {selectedClearMonths.length === monthlySummaries.length
+                        ? `ทุกเดือนทั้งหมด (${selectedClearMonths.length} เดือน)`
+                        : `${selectedClearMonths.length} เดือน`}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">รายการที่จะลบ:</span>
+                    <span className="font-bold font-mono text-rose-700 tabular-nums">
+                      {selectedClearStats.count.toLocaleString()} รายการ ({selectedClearStats.hospitalCount.toLocaleString()} รพ.)
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">ยอดเงินที่จะคืนกลับ:</span>
+                    <span className="font-bold font-mono text-emerald-700 tabular-nums">
+                      {formatTHB(selectedClearStats.totalAmount)}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 flex items-center justify-end gap-2 shrink-0 text-xs">
+              <button
+                type="button"
+                onClick={() => setClearMonthsModalOpen(false)}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 font-semibold hover:bg-slate-50"
+              >
+                ปิด
+              </button>
+              <button
+                type="button"
+                disabled={selectedClearMonths.length === 0}
+                onClick={handleProceedClearSelectedMonths}
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:bg-rose-300 text-white font-bold inline-flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>
+                  {selectedClearMonths.length === 0
+                    ? 'กรุณาเลือกเดือนที่จะล้าง'
+                    : `ล้างข้อมูล ${selectedClearMonths.length} เดือน`}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================
+          IN-APP DELETE CONFIRMATION MODAL (Single Row / Excel Batch / Month(s))
+          =================================================================== */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 max-w-md w-full shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-rose-100 bg-rose-50/70 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-rose-800">
+                <Trash2 className="w-4 h-4" />
+                <h3 className="font-bold text-sm">
+                  {deleteTarget.kind === 'batch'
+                    ? 'ยืนยันลบข้อมูลไฟล์ที่นำเข้าทั้งชุด'
+                    : deleteTarget.kind === 'months'
+                    ? deleteTarget.isAll
+                      ? `ยืนยันล้างข้อมูลวางบิลทุกเดือนทั้งหมด (${deleteTarget.months.length} เดือน)`
+                      : `ยืนยันล้างข้อมูลวางบิล ${deleteTarget.months.length} เดือนที่เลือก`
+                    : deleteTarget.kind === 'month'
+                    ? `ยืนยันลบข้อมูลวางบิลทั้งเดือน ${deleteTarget.month}`
+                    : 'ยืนยันลบรายการวางบิล'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setDeleteTarget(null)}
+                className="p-1 rounded-full hover:bg-rose-100 text-rose-700 disabled:opacity-40"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                {deleteTarget.kind === 'batch' && (
+                  <>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-600">ชื่อไฟล์:</span>
+                      <span className="font-bold text-slate-900 truncate max-w-[240px]">
+                        {deleteTarget.fileName}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">รอบเดือน:</span>
+                      <span className="font-semibold text-teal-800">
+                        {deleteTarget.months.join(', ') || '-'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">จำนวนรายการที่จะลบ:</span>
+                      <span className="font-bold font-mono text-rose-700">
+                        {deleteTarget.count.toLocaleString()} รายการ ({deleteTarget.hospitalCount.toLocaleString()} รพ.)
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">ยอดเงินที่จะคืนกลับ:</span>
+                      <span className="font-bold font-mono text-emerald-700">
+                        {formatTHB(deleteTarget.totalAmount)}
+                      </span>
+                    </div>
+                  </>
+                )}
+
+                {deleteTarget.kind === 'months' && (
+                  <>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-600 shrink-0">รอบเดือนที่จะล้าง:</span>
+                      <span className="font-bold text-teal-800 text-right">
+                        {deleteTarget.isAll
+                          ? `ทุกเดือนทั้งหมด (${deleteTarget.months.length} เดือน)`
+                          : deleteTarget.months.join(', ')}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">จำนวนรายการที่จะลบ:</span>
+                      <span className="font-bold font-mono text-rose-700">
+                        {deleteTarget.count.toLocaleString()} รายการ ({deleteTarget.hospitalCount.toLocaleString()} รพ.)
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">ยอดเงินที่จะคืนกลับ:</span>
+                      <span className="font-bold font-mono text-emerald-700">
+                        {formatTHB(deleteTarget.totalAmount)}
+                      </span>
+                    </div>
+                  </>
+                )}
+
+                {deleteTarget.kind === 'month' && (
+                  <>
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">รอบเดือนที่จะลบทั้งหมด:</span>
+                      <span className="font-bold text-teal-800">{deleteTarget.month}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">จำนวนรายการที่จะลบ:</span>
+                      <span className="font-bold font-mono text-rose-700">
+                        {deleteTarget.count.toLocaleString()} รายการ ({deleteTarget.hospitalCount.toLocaleString()} รพ.)
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">ยอดเงินที่จะคืนกลับ:</span>
+                      <span className="font-bold font-mono text-emerald-700">
+                        {formatTHB(deleteTarget.totalAmount)}
+                      </span>
+                    </div>
+                  </>
+                )}
+
+                {deleteTarget.kind === 'single' && (
+                  <>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-600">โรงพยาบาล:</span>
+                      <span className="font-bold text-slate-900 text-right">
+                        {deleteTarget.hospital.name}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">เลข Invoice:</span>
+                      <span className="font-mono font-semibold text-slate-900">
+                        {deleteTarget.bill.invoiceNumber}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">รอบเดือน:</span>
+                      <span className="font-semibold text-teal-800">
+                        {deleteTarget.bill.month}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-600">จำนวนเงินรวม:</span>
+                      <span className="font-bold font-mono text-rose-700">
+                        {formatTHB(deleteTarget.bill.amount)}
+                      </span>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                ระบบจะคืนยอดวงเงินสัญญาให้โรงพยาบาลที่เกี่ยวข้องโดยอัตโนมัติ และบันทึกประวัติการลบไว้ใน Audit Log จากนั้นคุณสามารถนำเข้าไฟล์ที่ถูกต้องใหม่ได้ทันที
+              </p>
+
+              {isDeleting && deleteTarget.kind !== 'single' && (
+                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-rose-900">
+                    <span className="flex items-center gap-1.5">
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>กำลังลบข้อมูลจากฐานข้อมูล Firestore...</span>
+                    </span>
+                    <span className="font-mono tabular-nums">
+                      {deleteProgress.saved.toLocaleString()} / {deleteProgress.total.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="w-full h-2 bg-white rounded-full overflow-hidden border border-rose-200">
+                    <div
+                      className="h-full bg-rose-600 transition-all duration-200"
+                      style={{
+                        width: `${
+                          deleteProgress.total > 0
+                            ? Math.max(5, Math.round((deleteProgress.saved / deleteProgress.total) * 100))
+                            : 10
+                        }%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {deleteError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-300 text-rose-800 font-semibold flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span className="break-all">{deleteError}</span>
+                </div>
+              )}
+
               <div className="pt-2 border-t border-slate-200 flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setManualModalOpen(false);
-                    setEditingTarget(null);
-                  }}
-                  className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 font-semibold hover:bg-slate-50"
+                  disabled={isDeleting}
+                  onClick={() => setDeleteTarget(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 font-semibold hover:bg-slate-50 disabled:opacity-50"
                 >
-                  ปิด
+                  ยกเลิก
                 </button>
                 <button
-                  type="submit"
-                  className={`px-4 py-2 rounded-lg text-white font-semibold ${
-                    editingTarget
-                      ? 'bg-amber-600 hover:bg-amber-700'
-                      : 'bg-teal-700 hover:bg-teal-800'
-                  }`}
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={() => void handleConfirmDelete()}
+                  className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:bg-rose-300 text-white font-bold inline-flex items-center gap-1.5"
                 >
-                  {editingTarget ? 'บันทึกการแก้ไขย้อนหลัง' : 'บันทึกและตัดยอด'}
+                  {isDeleting ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      <span>กำลังลบ...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>ยืนยันลบข้อมูล</span>
+                    </>
+                  )}
                 </button>
               </div>
-            </form>
+            </div>
           </div>
         </div>
       )}
