@@ -13,8 +13,6 @@ import {
   UserCheck,
   AlertCircle,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   X,
   Maximize2,
   Loader2,
@@ -238,7 +236,6 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
   const [centralReviewNote, setCentralReviewNote] = useState<string>('');
 
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState<boolean>(false);
-  const [showAdvancedDetails, setShowAdvancedDetails] = useState<boolean>(false);
   const [selectedPresetHospitalId, setSelectedPresetHospitalId] = useState<string>('');
   const [centralRegionChoice, setCentralRegionChoice] = useState<ThaiRegionName>('ภาคกลาง');
 
@@ -1709,23 +1706,13 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
               )}
             </div>
 
-            {/* Optional Sub-rows */}
-            <div className="pt-1">
-              <button
-                type="button"
-                onClick={() => setShowAdvancedDetails(!showAdvancedDetails)}
-                className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900"
-              >
-                {showAdvancedDetails ? (
-                  <ChevronUp className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                )}
-                <span>รายละเอียดบริการย่อยในตาราง (แก้ไขได้)</span>
-              </button>
+            {/* Sub-rows (always visible) */}
+            <div className="pt-2.5 border-t border-slate-100 space-y-2.5">
+              <div className="text-xs font-semibold text-slate-700">
+                รายละเอียดบริการย่อยในตาราง (แก้ไขได้)
+              </div>
 
-              {showAdvancedDetails && (
-                <div className="mt-3 space-y-2.5 pt-2.5 border-t border-slate-100">
+              <div className="space-y-2.5">
                   <div>
                     <label className="block text-[11px] font-medium text-slate-600 mb-1">
                       ปริมาณการให้บริการ
@@ -1783,8 +1770,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
                       ล็อกไว้เป็น &ldquo;{LOCKED_CONTRACT_TYPE_TEXT}&rdquo; เท่านั้น
                     </p>
                   </div>
-                </div>
-              )}
+              </div>
             </div>
           </div>
 
