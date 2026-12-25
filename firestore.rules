@@ -138,6 +138,11 @@ service cloud.firestore {
       );
     }
 
+    function isQuotationCounterWriter(p) {
+      return p.status in ['active', 'approved', 'Active', 'Approved', 'ACTIVE', 'APPROVED'] &&
+        p.role in ['super_admin', 'central_admin', 'regional_admin', 'regional_user', 'Super_Admin', 'Central_Admin', 'Regional_Admin', 'Regional_User'];
+    }
+
     function isActiveRbacUser() {
       return isBootstrappedSuperAdmin() || (hasUserProfile() && profileIsActive(myProfile()));
     }
@@ -587,6 +592,20 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidQuotationCounter(data) {
+      return data.keys().hasAll(['lastSequence', 'prefix', 'updatedAt', 'updatedByUid']) &&
+        data.keys().hasOnly(['lastSequence', 'prefix', 'updatedAt', 'updatedByUid']) &&
+        data.lastSequence is int &&
+        data.lastSequence >= 1180 &&
+        data.lastSequence <= 999999 &&
+        data.prefix is string &&
+        data.prefix == 'QT69' &&
+        data.updatedAt is timestamp &&
+        data.updatedByUid is string &&
+        isValidId(data.updatedByUid) &&
+        data.updatedByUid == request.auth.uid;
+    }
+
     // =========================================================================
     // USERS (RBAC Profiles & Status Enforcement)
     // =========================================================================
@@ -786,6 +805,42 @@ service cloud.firestore {
             existing().status in ['pending_approval', 'revision_requested'] &&
             incoming().status == 'pending_approval' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['formData', 'quotationNumber', 'sequenceNumber', 'status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // QUOTATION COUNTERS (Global Atomic Sequence Number, No PII)
+    // =========================================================================
+    match /quotation_counters/{counterId} {
+      allow get: if isValidId(counterId) &&
+        counterId == 'global' &&
+        isActiveRbacUser();
+
+      allow list: if false;
+
+      allow create: if isValidId(counterId) &&
+        counterId == 'global' &&
+        isSignedIn() &&
+        isValidQuotationCounter(incoming()) &&
+        incoming().updatedAt == request.time && (
+          isBootstrappedSuperAdmin() ||
+          (exists(userDocPath()) && isQuotationCounterWriter(get(userDocPath()).data))
+        );
+
+      allow update: if isValidId(counterId) &&
+        counterId == 'global' &&
+        isSignedIn() &&
+        isValidQuotationCounter(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['lastSequence', 'updatedAt', 'updatedByUid']) && (
+          (isCentralAdmin() && incoming().lastSequence >= existing().lastSequence) ||
+          (
+            exists(userDocPath()) &&
+            isQuotationCounterWriter(get(userDocPath()).data) &&
+            incoming().lastSequence == existing().lastSequence + 1
           )
         );
 

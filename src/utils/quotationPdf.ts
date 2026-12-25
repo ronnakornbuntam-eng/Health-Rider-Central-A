@@ -454,19 +454,33 @@ export function getOverlayFieldA4Position(
   };
 }
 
-export function getNextQuotationSequence(existingSequences: number[]): {
+export const QUOTATION_BASELINE_SEQUENCE = 1180;
+export const QUOTATION_DOC_PREFIX = 'QT69';
+
+export function formatQuotationNumber(sequenceNumber: number, prefix = QUOTATION_DOC_PREFIX): string {
+  const safeSeq = Number.isFinite(sequenceNumber) ? Math.max(1, Math.floor(sequenceNumber)) : QUOTATION_BASELINE_SEQUENCE + 1;
+  return `${prefix}/${String(safeSeq).padStart(4, '0')}`;
+}
+
+export function getNextQuotationSequence(
+  existingSequences: number[],
+  globalLastSequence?: number | null
+): {
   sequenceNumber: number;
   quotationNumber: string;
 } {
-  const baseline = 1180;
+  const baseWithGlobal =
+    typeof globalLastSequence === 'number' && Number.isFinite(globalLastSequence) && globalLastSequence > QUOTATION_BASELINE_SEQUENCE
+      ? Math.floor(globalLastSequence)
+      : QUOTATION_BASELINE_SEQUENCE;
   const maxSeq = existingSequences.reduce(
-    (max, n) => (Number.isFinite(n) && n > max ? n : max),
-    baseline
+    (max, n) => (Number.isFinite(n) && n > max ? Math.floor(n) : max),
+    baseWithGlobal
   );
   const nextSeq = maxSeq + 1;
   return {
     sequenceNumber: nextSeq,
-    quotationNumber: `QT69/${String(nextSeq).padStart(4, '0')}`,
+    quotationNumber: formatQuotationNumber(nextSeq),
   };
 }
 

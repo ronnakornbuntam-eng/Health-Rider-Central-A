@@ -553,6 +553,33 @@
         }
       },
       "required": ["uid", "createdAt", "updatedAt"]
+    },
+    "QuotationCounter": {
+      "title": "Global Quotation Sequence Counter",
+      "description": "Atomic sequence counter guaranteeing unique, consistent quotation numbers across all regions without storing PII.",
+      "type": "object",
+      "properties": {
+        "lastSequence": {
+          "type": "integer",
+          "description": "Most recently allocated global quotation sequence integer."
+        },
+        "prefix": {
+          "type": "string",
+          "enum": ["QT69"],
+          "maxLength": 16
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": ["lastSequence", "prefix", "updatedAt", "updatedByUid"]
     }
   },
   "firestore": {
@@ -579,6 +606,10 @@
     "/hospitals/{hospitalId}": {
       "schema": { "$ref": "#/entities/HospitalContractRecord" },
       "description": "Master hospital contract records scoped by regional team and protected by RBAC security rules."
+    },
+    "/quotation_counters/{counterId}": {
+      "schema": { "$ref": "#/entities/QuotationCounter" },
+      "description": "Global atomic sequence counter ensuring unique sequential quotation numbers across all regions."
     }
   }
 }

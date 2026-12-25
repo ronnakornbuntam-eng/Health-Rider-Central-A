@@ -54,6 +54,8 @@ import {
   ThaiRegionName,
   QuotationFirestoreRecord,
   subscribeQuotations,
+  subscribeQuotationCounter,
+  syncQuotationCounterIfBehind,
   submitQuotationToCentral,
   approveQuotationByCentral,
   requestQuotationRevisionByCentral,
@@ -212,6 +214,13 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
   const [internalRecords, setInternalRecords] = useState<QuotationFirestoreRecord[]>([]);
   const [internalLoading, setInternalLoading] = useState<boolean>(externalQuotations === undefined);
   const [internalError, setInternalError] = useState<string | null>(null);
+  const [globalCounterSeq, setGlobalCounterSeq] = useState<number | null>(null);
+  const [counterLoaded, setCounterLoaded] = useState<boolean>(false);
+  const [justSubmittedMeta, setJustSubmittedMeta] = useState<{
+    id: string;
+    quotationNumber: string;
+    sequenceNumber: number;
+  } | null>(null);
   const [activeRecordId, setActiveRecordId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending_approval' | 'approved' | 'revision_requested'>('all');
 
@@ -327,6 +336,25 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
     return () => unsub();
   }, [currentRole.isCentralAdmin, externalQuotations]);
 
+  // Subscribe to global atomic quotation counter so all regions share one sequence
+  useEffect(() => {
+    const uid = getCurrentAuthorizedUser()?.uid;
+    if (!uid) {
+      setCounterLoaded(true);
+      return;
+    }
+    const unsub = subscribeQuotationCounter(
+      (lastSeq) => {
+        setGlobalCounterSeq(lastSeq);
+        setCounterLoaded(true);
+      },
+      () => {
+        setCounterLoaded(true);
+      }
+    );
+    return () => unsub();
+  }, []);
+
   const syncModesFromFormData = (fd: QuotationFormData) => {
     const parsedAgency = parseAgencyValue(fd.agencyName);
     setAgencyMode(parsedAgency.mode);
@@ -380,14 +408,71 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
     }
   }, [initialSelectedQuotationId, records, onClearInitialSelectedQuotationId]);
 
-  const nextAutoSeq = useMemo(
-    () => getNextQuotationSequence(records.map((r) => r.sequenceNumber)),
+  const maxVisibleSeq = useMemo(
+    () =>
+      records.reduce(
+        (max, r) => (Number.isFinite(r.sequenceNumber) && r.sequenceNumber > max ? Math.floor(r.sequenceNumber) : max),
+        1180
+      ),
     [records]
+  );
+
+  // One-time silent sync by Central/Super Admin if global counter is behind existing records
+  const hasSyncedCounterRef = useRef<number>(0);
+  useEffect(() => {
+    if (!currentRole.isCentralAdmin || recordsLoading || !counterLoaded) return;
+    const currentCounter = globalCounterSeq ?? 0;
+    if (maxVisibleSeq > currentCounter && hasSyncedCounterRef.current !== maxVisibleSeq) {
+      hasSyncedCounterRef.current = maxVisibleSeq;
+      void syncQuotationCounterIfBehind(maxVisibleSeq);
+    }
+  }, [currentRole.isCentralAdmin, recordsLoading, counterLoaded, globalCounterSeq, maxVisibleSeq]);
+
+  const nextAutoSeq = useMemo(
+    () =>
+      getNextQuotationSequence(
+        records.map((r) => r.sequenceNumber),
+        globalCounterSeq
+      ),
+    [records, globalCounterSeq]
   );
 
   const activeRecord = useMemo(
     () => records.find((r) => r.id === activeRecordId) || null,
     [records, activeRecordId]
+  );
+
+  // Clear temporary just-submitted pin once Firestore onSnapshot delivers the matching record
+  useEffect(() => {
+    if (justSubmittedMeta && activeRecord?.id === justSubmittedMeta.id) {
+      setJustSubmittedMeta(null);
+    }
+  }, [justSubmittedMeta, activeRecord]);
+
+  const isSequenceReady = !recordsLoading && counterLoaded;
+  const isOfficialLockedNumber = Boolean(
+    activeRecord || (justSubmittedMeta && justSubmittedMeta.id === activeRecordId)
+  );
+
+  // Single Source of Truth for quotation number across UI, input, badge, PDF paper & downloads
+  const effectiveQuotationNumber = activeRecord
+    ? activeRecord.quotationNumber
+    : justSubmittedMeta && justSubmittedMeta.id === activeRecordId
+    ? justSubmittedMeta.quotationNumber
+    : nextAutoSeq.quotationNumber;
+
+  const effectiveSequenceNumber = activeRecord
+    ? activeRecord.sequenceNumber
+    : justSubmittedMeta && justSubmittedMeta.id === activeRecordId
+    ? justSubmittedMeta.sequenceNumber
+    : nextAutoSeq.sequenceNumber;
+
+  const effectiveFormData = useMemo<QuotationFormData>(
+    () =>
+      formData.quotationNumber === effectiveQuotationNumber
+        ? formData
+        : { ...formData, quotationNumber: effectiveQuotationNumber },
+    [formData, effectiveQuotationNumber]
   );
 
   // Strict approval flag: Download PDF is strictly locked unless Central Admin approved in Firestore
@@ -396,16 +481,14 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
     activeRecord?.status === 'approved' && !currentRole.isCentralAdmin
   );
 
-  // Keep auto quotation number synchronized when authoring a new draft
+  // Keep stored formData.quotationNumber aligned with the single source of truth
   useEffect(() => {
-    if (activeRecordId === null) {
-      setFormData((prev) =>
-        prev.quotationNumber === nextAutoSeq.quotationNumber
-          ? prev
-          : { ...prev, quotationNumber: nextAutoSeq.quotationNumber }
-      );
-    }
-  }, [activeRecordId, nextAutoSeq.quotationNumber]);
+    setFormData((prev) =>
+      prev.quotationNumber === effectiveQuotationNumber
+        ? prev
+        : { ...prev, quotationNumber: effectiveQuotationNumber }
+    );
+  }, [effectiveQuotationNumber]);
 
   const allowedHospitals = useMemo(
     () =>
@@ -520,11 +603,13 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
   const handleSelectRecord = (rec: QuotationFirestoreRecord) => {
     const normalizedData: QuotationFormData = {
       ...rec.formData,
+      quotationNumber: rec.quotationNumber,
       budgetLimit: '',
       vatMode: 'exempt',
       customVatAmount: '0.00',
       contractTypeText: LOCKED_CONTRACT_TYPE_TEXT,
     };
+    setJustSubmittedMeta(null);
     setActiveRecordId(rec.id);
     setFormData(normalizedData);
     syncModesFromFormData(normalizedData);
@@ -538,6 +623,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
   };
 
   const handleStartNewQuotation = () => {
+    setJustSubmittedMeta(null);
     setActiveRecordId(null);
     setFormData({
       ...EMPTY_QUOTATION_DATA,
@@ -559,20 +645,24 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
     setCentralReviewNote('');
     setSelectedPresetHospitalId('');
     setHasAttemptedSubmit(false);
-    onNotify?.(`สร้างร่างใบเสนอราคาใหม่เลขที่ ${nextAutoSeq.quotationNumber} อัตโนมัติแล้ว`);
+    onNotify?.(
+      isSequenceReady
+        ? `สร้างร่างใบเสนอราคาใหม่ (เลขที่คาดการณ์ ${nextAutoSeq.quotationNumber})`
+        : 'สร้างร่างใบเสนอราคาใหม่ — กำลังดึงเลขที่ล่าสุดจากฐานข้อมูล'
+    );
   };
 
-  const pricing = useMemo(() => computeQuotationPricing(formData), [formData]);
-  const validation = useMemo(() => validateQuotationData(formData), [formData]);
+  const pricing = useMemo(() => computeQuotationPricing(effectiveFormData), [effectiveFormData]);
+  const validation = useMemo(() => validateQuotationData(effectiveFormData), [effectiveFormData]);
 
-  // Real-time debounced PDF Overlay generation & canvas rendering onto A4
+  // Real-time debounced PDF Overlay generation & canvas rendering onto A4 (always uses effectiveFormData)
   useEffect(() => {
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
         setPreviewError(null);
         setIsRenderingPreview(true);
-        const bytes = await generateQuotationPdfBytes(formData, {
+        const bytes = await generateQuotationPdfBytes(effectiveFormData, {
           isApproved,
           centralPreparerName,
           centralApproverName,
@@ -605,7 +695,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
       clearTimeout(timer);
     };
   }, [
-    formData,
+    effectiveFormData,
     zoom,
     isApproved,
     centralPreparerName,
@@ -663,28 +753,41 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
       return;
     }
 
-    const seqNum = activeRecord ? activeRecord.sequenceNumber : nextAutoSeq.sequenceNumber;
-    const docNum = activeRecord ? activeRecord.quotationNumber : nextAutoSeq.quotationNumber;
+    const previewedDocNum = effectiveQuotationNumber;
+    const seqNum = effectiveSequenceNumber;
+    const isCreatingNew = !activeRecord;
 
     try {
       setIsSubmittingToCentral(true);
-      const savedId = await submitQuotationToCentral({
+      const result = await submitQuotationToCentral({
         existingId: activeRecord?.id,
-        quotationNumber: docNum,
+        quotationNumber: previewedDocNum,
         sequenceNumber: seqNum,
+        minExistingLastSequence: Math.max(maxVisibleSeq, globalCounterSeq ?? 1180),
         region: resolveSubmissionRegion(),
         formData: {
-          ...formData,
-          quotationNumber: docNum,
+          ...effectiveFormData,
+          quotationNumber: previewedDocNum,
           contractTypeText: LOCKED_CONTRACT_TYPE_TEXT,
         },
         centralPreparerName,
         centralApproverName,
       });
-      setActiveRecordId(savedId);
-      onNotify?.(
-        `ส่งใบเสนอราคา ${docNum} ให้ส่วนกลางกดอนุมัติ (Approve) เรียบร้อยแล้ว`
-      );
+
+      // Immediately pin official server-allocated number so UI and A4 paper never drift before onSnapshot
+      setJustSubmittedMeta(result);
+      setActiveRecordId(result.id);
+      setFormData((prev) => ({ ...prev, quotationNumber: result.quotationNumber }));
+
+      if (isCreatingNew && result.quotationNumber !== previewedDocNum) {
+        onNotify?.(
+          `ส่งใบเสนอราคาสำเร็จ · ระบบจัดสรรเลขที่ทางการเป็น ${result.quotationNumber} (แทนเลขคาดการณ์ ${previewedDocNum} เพื่อไม่ให้เลขซ้ำ)`
+        );
+      } else {
+        onNotify?.(
+          `ส่งใบเสนอราคา ${result.quotationNumber} ให้ส่วนกลางกดอนุมัติ (Approve) เรียบร้อยแล้ว`
+        );
+      }
     } catch (err) {
       const msg = formatFirestoreErrorThai(err);
       onNotify?.(`ส่งคำขอไม่สำเร็จ: ${msg}`);
@@ -763,7 +866,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
     }
     try {
       setIsRenderingPreview(true);
-      const bytes = await generateQuotationPdfBytes(formData, {
+      const bytes = await generateQuotationPdfBytes(effectiveFormData, {
         isApproved,
         centralPreparerName,
         centralApproverName,
@@ -796,7 +899,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
 
     try {
       setIsDownloading(true);
-      const bytes = await generateQuotationPdfBytes(formData, {
+      const bytes = await generateQuotationPdfBytes(effectiveFormData, {
         isApproved: true,
         centralPreparerName,
         centralApproverName,
@@ -807,7 +910,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
       });
       setLatestPdfBytes(bytes);
 
-      const safeDocNo = (formData.quotationNumber.trim() || 'Quotation')
+      const safeDocNo = (effectiveFormData.quotationNumber.trim() || 'Quotation')
         .replace(/[\\/:*?"<>|]+/g, '-');
       const blob = new Blob([bytes.slice()], { type: 'application/pdf' });
       const url = URL.createObjectURL(blob);
@@ -958,7 +1061,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
               Health Rider Quotation Generator
             </h2>
             <span className="text-xs font-mono font-bold text-teal-800 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded">
-              {formData.quotationNumber}
+              {isSequenceReady || isOfficialLockedNumber ? effectiveQuotationNumber : 'กำลังดึงเลข...'}
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">
@@ -1075,7 +1178,11 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
               }`}
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>สร้างฉบับใหม่ ({nextAutoSeq.quotationNumber})</span>
+              <span>
+                {activeRecordId === null
+                  ? 'สร้างฉบับใหม่'
+                  : `สร้างฉบับใหม่ (${isSequenceReady ? `ถัดไป ${nextAutoSeq.quotationNumber}` : 'กำลังดึงเลข...'})`}
+              </span>
             </button>
           </div>
         </div>
@@ -1193,9 +1300,11 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
           <div className="flex items-center gap-2 min-w-0">
             <Lock className="w-4 h-4 text-slate-500 shrink-0" />
             <span>
-              กำลังจัดทำร่างฉบับใหม่เลขที่{' '}
-              <strong className="font-mono text-slate-900">{nextAutoSeq.quotationNumber}</strong>{' '}
-              — หลังกรอกข้อมูลครบ กรุณากด <strong>"ส่งให้ส่วนกลางอนุมัติ (Approve)"</strong> เพื่อปลดล็อก Download PDF
+              กำลังจัดทำร่างฉบับใหม่เลขที่คาดการณ์{' '}
+              <strong className="font-mono text-slate-900">
+                {isSequenceReady ? effectiveQuotationNumber : 'กำลังดึงเลขล่าสุด...'}
+              </strong>{' '}
+              — เลขที่ทางการจะถูกล็อกอัตโนมัติไม่ให้ซ้ำทุกภูมิภาคเมื่อกด <strong>"ส่งให้ส่วนกลางอนุมัติ (Approve)"</strong>
             </span>
           </div>
         </div>
@@ -1469,16 +1578,24 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
                   <label className="text-xs font-semibold text-slate-700">
                     เลขที่เอกสาร (อัตโนมัติ)
                   </label>
-                  <span className="text-[11px] text-teal-700 font-medium">Auto</span>
+                  <span
+                    className={`text-[11px] font-medium ${
+                      isOfficialLockedNumber ? 'text-emerald-700' : 'text-amber-700'
+                    }`}
+                  >
+                    {isOfficialLockedNumber ? 'ล็อกแล้ว' : 'คาดการณ์'}
+                  </span>
                 </div>
                 <input
                   type="text"
                   readOnly
-                  value={formData.quotationNumber}
+                  value={isSequenceReady || isOfficialLockedNumber ? effectiveQuotationNumber : 'กำลังดึงเลขล่าสุด...'}
                   className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 bg-slate-100 text-slate-900 font-mono font-bold cursor-default"
                 />
                 <p className="text-[11px] text-slate-500 mt-1">
-                  ระบบรันเลขที่ใบเสนอราคาต่อเนื่องให้อัตโนมัติ
+                  {isOfficialLockedNumber
+                    ? 'เลขที่ทางการที่บันทึกแล้ว ตรงกับเอกสาร A4 ทุกประการ'
+                    : 'อ้างอิงตัวนับกลางทุกภูมิภาค · ระบบจะยืนยันและล็อกเลขทันทีที่กดส่ง'}
                 </p>
               </div>
 
@@ -2077,10 +2194,10 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
                   )}
                   <span>
                     {isSubmittingToCentral
-                      ? 'กำลังส่งข้อมูลให้ส่วนกลาง...'
+                      ? 'กำลังส่งข้อมูลและล็อกเลขที่เอกสาร...'
                       : activeRecord
-                      ? 'อัปเดตข้อมูลและส่งขออนุมัติใหม่'
-                      : `ส่งข้อมูล (${nextAutoSeq.quotationNumber}) ให้ส่วนกลางอนุมัติ`}
+                      ? `อัปเดตข้อมูล (${activeRecord.quotationNumber}) และส่งขออนุมัติใหม่`
+                      : `ส่งข้อมูล (${isSequenceReady ? effectiveQuotationNumber : '...'}) ให้ส่วนกลางอนุมัติ`}
                   </span>
                 </button>
               )}
@@ -2389,7 +2506,7 @@ export const QuotationGeneratorDashboard: React.FC<QuotationGeneratorDashboardPr
             <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50">
               <div className="min-w-0">
                 <h3 className="text-sm font-bold text-slate-900 truncate">
-                  ตัวอย่างใบเสนอราคา {formData.quotationNumber || 'Quotation'}
+                  ตัวอย่างใบเสนอราคา {effectiveQuotationNumber || 'Quotation'}
                 </h3>
                 <p className="text-xs text-slate-500 truncate">
                   {formData.hospitalName || 'โรงพยาบาล'} · {formatThaiCurrency(pricing.grandTotalNum)} บาท

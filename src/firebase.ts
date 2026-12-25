@@ -30,6 +30,7 @@ import {
   where,
   limit,
   writeBatch,
+  runTransaction,
   serverTimestamp,
   Timestamp,
   type DocumentData,
@@ -1774,15 +1775,89 @@ export function subscribeQuotations(
   );
 }
 
+const QUOTATION_COUNTER_DOC = () => doc(db, 'quotation_counters', 'global');
+const QUOTATION_COUNTER_PREFIX = 'QT69';
+const QUOTATION_COUNTER_BASELINE = 1180;
+
+function formatGlobalQuotationNo(seq: number): string {
+  const safe = Number.isFinite(seq) ? Math.max(1, Math.floor(seq)) : QUOTATION_COUNTER_BASELINE + 1;
+  return `${QUOTATION_COUNTER_PREFIX}/${String(safe).padStart(4, '0')}`;
+}
+
+export function subscribeQuotationCounter(
+  onData: (lastSequence: number | null) => void,
+  onError?: (errorMessage: string) => void
+): () => void {
+  const fbUser = auth.currentUser;
+  if (!fbUser) {
+    onData(null);
+    return () => {};
+  }
+  return onSnapshot(
+    QUOTATION_COUNTER_DOC(),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      const raw = Number(snap.data()?.lastSequence);
+      onData(Number.isFinite(raw) && raw >= QUOTATION_COUNTER_BASELINE ? Math.floor(raw) : QUOTATION_COUNTER_BASELINE);
+    },
+    (error) => {
+      // Non-fatal: fallback to local records if rules aren't deployed yet
+      console.warn('Quotation counter subscription warning:', error);
+      onError?.(formatFirestoreErrorThai(error));
+    }
+  );
+}
+
+export async function syncQuotationCounterIfBehind(minLastSequence: number): Promise<void> {
+  const fbUser = auth.currentUser;
+  const profile = cachedRbacProfile;
+  if (!fbUser || !profile || !isCentralOrSuperAdmin(profile.role)) return;
+  const targetMin = Math.max(QUOTATION_COUNTER_BASELINE, Math.floor(minLastSequence || QUOTATION_COUNTER_BASELINE));
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(QUOTATION_COUNTER_DOC());
+      if (!snap.exists()) {
+        tx.set(QUOTATION_COUNTER_DOC(), {
+          lastSequence: targetMin,
+          prefix: QUOTATION_COUNTER_PREFIX,
+          updatedAt: serverTimestamp(),
+          updatedByUid: fbUser.uid,
+        });
+      } else {
+        const cur = Number(snap.data()?.lastSequence || QUOTATION_COUNTER_BASELINE);
+        if (targetMin > cur) {
+          tx.update(QUOTATION_COUNTER_DOC(), {
+            lastSequence: targetMin,
+            updatedAt: serverTimestamp(),
+            updatedByUid: fbUser.uid,
+          });
+        }
+      }
+    });
+  } catch (err) {
+    console.warn('syncQuotationCounterIfBehind skipped:', err);
+  }
+}
+
+export interface SubmittedQuotationResult {
+  id: string;
+  quotationNumber: string;
+  sequenceNumber: number;
+}
+
 export async function submitQuotationToCentral(params: {
   existingId?: string;
   quotationNumber: string;
   sequenceNumber: number;
+  minExistingLastSequence?: number;
   region: ThaiRegionName;
   formData: QuotationStoredFormData;
   centralPreparerName?: string;
   centralApproverName?: string;
-}): Promise<string> {
+}): Promise<SubmittedQuotationResult> {
   const fbUser = auth.currentUser;
   const profile = cachedRbacProfile;
   if (!fbUser || !fbUser.email || !profile) {
@@ -1829,6 +1904,9 @@ export async function submitQuotationToCentral(params: {
   const safePreparerName = (params.centralPreparerName || '').trim().slice(0, 120) || 'ชัยวัฒน์ โฉมศรี';
   const safeApproverName = (params.centralApproverName || '').trim().slice(0, 120) || 'คุณภาณุพล นฤสิงห์สำราญ';
 
+  let allocatedSeq = safeSequence;
+  let allocatedQuotationNumber = safeQuotationNumber;
+
   if (isUpdate) {
     const updatePayload: Record<string, unknown> = {
       quotationNumber: safeQuotationNumber,
@@ -1846,26 +1924,69 @@ export async function submitQuotationToCentral(params: {
       handleFirestoreError(err, OperationType.UPDATE, `quotations/${recordId}`);
     }
   } else {
-    const createPayload = {
-      id: recordId,
-      quotationId: recordId,
-      quotationNumber: safeQuotationNumber,
-      sequenceNumber: safeSequence,
-      region: safeRegion,
-      createdByUid: fbUser.uid,
-      createdBy: fbUser.uid,
-      createdByEmail: normalizeEmail(fbUser.email),
-      createdByName: safeCreatedByName,
-      status: 'pending_approval' as const,
-      formData: cleanForm,
-      centralPreparerName: safePreparerName,
-      centralApproverName: safeApproverName,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+    const isAdminCreator = isCentralOrSuperAdmin(profile.role);
+    const knownLastSeq = Math.max(
+      QUOTATION_COUNTER_BASELINE,
+      Math.floor(params.minExistingLastSequence ?? safeSequence - 1)
+    );
+
+    const runAtomicCreate = async (): Promise<{ seq: number; docNo: string }> => {
+      return runTransaction(db, async (tx) => {
+        const counterRef = QUOTATION_COUNTER_DOC();
+        const counterSnap = await tx.get(counterRef);
+
+        let nextSeq: number;
+        if (!counterSnap.exists()) {
+          nextSeq = knownLastSeq + 1;
+          tx.set(counterRef, {
+            lastSequence: nextSeq,
+            prefix: QUOTATION_COUNTER_PREFIX,
+            updatedAt: serverTimestamp(),
+            updatedByUid: fbUser.uid,
+          });
+        } else {
+          const curLast = Number(counterSnap.data()?.lastSequence || QUOTATION_COUNTER_BASELINE);
+          // Regional users must increment by exactly +1 to satisfy security rules; Central/Super Admin may jump ahead if behind existing records
+          nextSeq = isAdminCreator ? Math.max(curLast, knownLastSeq) + 1 : curLast + 1;
+          tx.update(counterRef, {
+            lastSequence: nextSeq,
+            updatedAt: serverTimestamp(),
+            updatedByUid: fbUser.uid,
+          });
+        }
+
+        const nextDocNo = formatGlobalQuotationNo(nextSeq);
+        const atomicForm = {
+          ...cleanForm,
+          quotationNumber: nextDocNo,
+        };
+
+        tx.set(docRef, {
+          id: recordId,
+          quotationId: recordId,
+          quotationNumber: nextDocNo,
+          sequenceNumber: nextSeq,
+          region: safeRegion,
+          createdByUid: fbUser.uid,
+          createdBy: fbUser.uid,
+          createdByEmail: normalizeEmail(fbUser.email || ''),
+          createdByName: safeCreatedByName,
+          status: 'pending_approval' as const,
+          formData: atomicForm,
+          centralPreparerName: safePreparerName,
+          centralApproverName: safeApproverName,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        return { seq: nextSeq, docNo: nextDocNo };
+      });
     };
 
     try {
-      await setDoc(docRef, createPayload);
+      const committed = await runAtomicCreate();
+      allocatedSeq = committed.seq;
+      allocatedQuotationNumber = committed.docNo;
     } catch (firstErr) {
       const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr || '');
       const isPermErr =
@@ -1876,7 +1997,9 @@ export async function submitQuotationToCentral(params: {
         // Retry once after forcing an Auth ID token refresh in case claims/email_verified were stale
         try {
           await fbUser.getIdToken(true);
-          await setDoc(docRef, createPayload);
+          const committed = await runAtomicCreate();
+          allocatedSeq = committed.seq;
+          allocatedQuotationNumber = committed.docNo;
           finalErr = null;
         } catch (retryErr) {
           finalErr = retryErr;
@@ -1894,27 +2017,11 @@ export async function submitQuotationToCentral(params: {
           const badFields: string[] = [];
           if (!idOk) badFields.push(`id:${recordId}`);
           if (!uidOk) badFields.push(`uid:${fbUser.uid}`);
-          if (!Number.isFinite(createPayload.sequenceNumber) || createPayload.sequenceNumber < 0) badFields.push(`seq:${String(createPayload.sequenceNumber)}`);
-          if (!createPayload.quotationNumber || createPayload.quotationNumber.length > 60) badFields.push(`qtNo:${createPayload.quotationNumber.length}`);
-          if (!createPayload.createdByName || createPayload.createdByName.length > 160) badFields.push(`createdByName:${createPayload.createdByName.length}`);
-          if (createPayload.createdByEmail.length > 160) badFields.push(`emailLen:${createPayload.createdByEmail.length}`);
+          if (!Number.isFinite(allocatedSeq) || allocatedSeq < 0) badFields.push(`seq:${String(allocatedSeq)}`);
+          if (!allocatedQuotationNumber || allocatedQuotationNumber.length > 60) badFields.push(`qtNo:${allocatedQuotationNumber.length}`);
+          if (!safeCreatedByName || safeCreatedByName.length > 160) badFields.push(`createdByName:${safeCreatedByName.length}`);
+          if (normalizeEmail(fbUser.email).length > 160) badFields.push(`emailLen:${normalizeEmail(fbUser.email).length}`);
           if (Object.keys(cleanForm).length > 40) badFields.push(`fdKeys:${Object.keys(cleanForm).length}`);
-          if (cleanForm.hospitalName.length > 160) badFields.push(`fd.hospitalName:${cleanForm.hospitalName.length}`);
-          if (cleanForm.hospitalAddress.length > 300) badFields.push(`fd.hospitalAddress:${cleanForm.hospitalAddress.length}`);
-          if (cleanForm.hospitalTaxId.length > 30) badFields.push(`fd.hospitalTaxId:${cleanForm.hospitalTaxId.length}`);
-          if (cleanForm.issueDate.length > 60) badFields.push(`fd.issueDate:${cleanForm.issueDate.length}`);
-          if (cleanForm.agencyName.length > 160) badFields.push(`fd.agencyName:${cleanForm.agencyName.length}`);
-          if (cleanForm.serviceName.length > 160) badFields.push(`fd.serviceName:${cleanForm.serviceName.length}`);
-          if (cleanForm.unitName.length > 30) badFields.push(`fd.unitName:${cleanForm.unitName.length}`);
-          if (cleanForm.serviceVolumeText.length > 120) badFields.push(`fd.serviceVolumeText:${cleanForm.serviceVolumeText.length}`);
-          if (cleanForm.servicePeriodText.length > 120) badFields.push(`fd.servicePeriodText:${cleanForm.servicePeriodText.length}`);
-          if (cleanForm.deliveryMethodText.length > 120) badFields.push(`fd.deliveryMethodText:${cleanForm.deliveryMethodText.length}`);
-          if (cleanForm.contractTypeText.length > 120) badFields.push(`fd.contractTypeText:${cleanForm.contractTypeText.length}`);
-          if (cleanForm.quantity.length > 30) badFields.push(`fd.quantity:${cleanForm.quantity.length}`);
-          if (cleanForm.unitPrice.length > 30) badFields.push(`fd.unitPrice:${cleanForm.unitPrice.length}`);
-          if (cleanForm.manualSubtotal.length > 30) badFields.push(`fd.manualSubtotal:${cleanForm.manualSubtotal.length}`);
-          if (cleanForm.budgetLimit.length > 30) badFields.push(`fd.budgetLimit:${cleanForm.budgetLimit.length}`);
-          if (cleanForm.customVatAmount.length > 30) badFields.push(`fd.customVatAmount:${cleanForm.customVatAmount.length}`);
 
           let diag = `op:create | path:quotations/${recordId} | email:${normalizeEmail(fbUser.email)} (${fbUser.emailVerified ? 'verified' : 'unverified'}) | targetRegion:${safeRegion} | clientRole:${profile.role} | clientStatus:${profile.status} | clientRegion:${profile.region}`;
           if (badFields.length > 0) {
@@ -1935,8 +2042,6 @@ export async function submitQuotationToCentral(params: {
             uid: fbUser.uid,
             diag,
             error: finalMsg,
-            payloadKeys: Object.keys(createPayload),
-            formDataKeys: Object.keys(cleanForm),
           });
           throw new Error(
             `ไม่มีสิทธิ์ดำเนินการในส่วนนี้ (ถูกปฏิเสธโดย Firestore Security Rules) [${diag}]`
@@ -1952,10 +2057,14 @@ export async function submitQuotationToCentral(params: {
     module: 'quotations',
     targetId: recordId,
     region: thaiRegionToRbacRegion(safeRegion),
-    details: `ส่งใบเสนอราคา ${params.quotationNumber} (${cleanForm.hospitalName})`,
+    details: `ส่งใบเสนอราคา ${allocatedQuotationNumber} (${cleanForm.hospitalName})`,
   });
 
-  return recordId;
+  return {
+    id: recordId,
+    quotationNumber: allocatedQuotationNumber,
+    sequenceNumber: allocatedSeq,
+  };
 }
 
 export async function approveQuotationByCentral(params: {
